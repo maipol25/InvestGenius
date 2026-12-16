@@ -130,7 +130,7 @@ export default function App() {
   const [theme, setTheme] = useState<AppTheme>(() => loadLS("ig_theme", "blue"));
   const [viewMode, setViewMode] = useState<ViewMode>(() => loadLS("vg_view_mode", "pro"));
   const [refreshIntervalSec, setRefreshIntervalSec] = useState<number>(() =>
-    loadLS("ig_refresh_sec", 0)
+    loadLS("ig_refresh_sec_v2", 0)
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tickerInput, setTickerInput] = useState("");
@@ -180,7 +180,7 @@ export default function App() {
     document.documentElement.setAttribute("data-theme", theme);
     localStorage.setItem("ig_theme", JSON.stringify(theme));
   }, [theme]);
-  useEffect(() => localStorage.setItem("ig_refresh_sec", JSON.stringify(refreshIntervalSec)), [refreshIntervalSec]);
+  useEffect(() => localStorage.setItem("ig_refresh_sec_v2", JSON.stringify(refreshIntervalSec)), [refreshIntervalSec]);
   useEffect(() => localStorage.setItem("vg_view_mode", JSON.stringify(viewMode)), [viewMode]);
   useEffect(() => localStorage.setItem("vg_watchlist", JSON.stringify(watchlist)), [watchlist]);
   useEffect(() => localStorage.setItem("vg_positions", JSON.stringify(positions)), [positions]);

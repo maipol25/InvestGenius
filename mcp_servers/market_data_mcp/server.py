@@ -296,14 +296,14 @@ def _get_ticker_info_cached(norm: str) -> dict[str, Any]:
                     return info
             except Exception as exc:
                 if _is_rate_limit_exc(exc):
-                    logger.warning("Yahoo Finance 429 on %s — switching to Tencent Finance fallback for 5m.", norm)
-                    _YF_COOLDOWN_UNTIL = time.time() + 300.0
+                    logger.warning("Yahoo Finance 429 on %s — brief 45s cooldown + Tencent fallback.", norm)
+                    _YF_COOLDOWN_UNTIL = time.time() + 45.0
                 else:
                     logger.debug("yfinance info failed for %s: %s", norm, exc)
-        # Fallback to Tencent Finance (fast, zero rate-limit on cloud VPS)
+        # Short-lived fallback to Tencent Finance only when Yahoo is temporarily unavailable
         fb = _fetch_tencent_info_fallback(norm)
         if fb:
-            _YF_INFO_CACHE[norm] = (time.time(), fb)
+            _YF_INFO_CACHE[norm] = (time.time() - (_YF_CACHE_TTL_SEC - 120.0), fb)
             return fb
         return {}
 
@@ -329,12 +329,12 @@ def _get_ticker_history_cached(norm: str, period: str = "3y") -> pd.DataFrame:
                     return hist
             except Exception as exc:
                 if _is_rate_limit_exc(exc):
-                    _YF_COOLDOWN_UNTIL = time.time() + 300.0
+                    _YF_COOLDOWN_UNTIL = time.time() + 45.0
                 else:
                     logger.debug("yfinance history failed for %s: %s", norm, exc)
         fb_hist = _fetch_tencent_history_fallback(norm, period=period)
         if not fb_hist.empty:
-            _YF_HIST_CACHE[key] = (time.time(), fb_hist)
+            _YF_HIST_CACHE[key] = (time.time() - (_YF_CACHE_TTL_SEC - 120.0), fb_hist)
             return fb_hist
         return pd.DataFrame()
 
