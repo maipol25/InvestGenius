@@ -146,10 +146,11 @@ async def test_api_health_strategies_presets_and_sse_rate_limit(monkeypatch: pyt
             "_search_tickers_sync",
             lambda q: [api_routes.SearchResultItem(symbol="AAPL", name="Apple Inc.", exchange="NMS", asset_type="EQUITY")],
         )
+        monkeypatch.setattr(api_routes, "_fetch_tencent_batch_quotes_sync", lambda tickers: {})
         monkeypatch.setattr(
             api_routes,
             "_fetch_single_quote_sync",
-            lambda t: api_routes.QuoteItem(ticker=t, name=t, price=205.5, prev_close=200.0, change=5.5, change_pct=2.75),
+            lambda t, force=False: api_routes.QuoteItem(ticker=t, name=t, price=205.5, prev_close=200.0, change=5.5, change_pct=2.75),
         )
 
         class _FakeChatRouter:
