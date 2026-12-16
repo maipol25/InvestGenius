@@ -13,6 +13,7 @@ _BACKEND_DIR = _REPO_ROOT / "backend"
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
+import httpx
 import pandas as pd
 import yfinance as yf
 
@@ -165,6 +166,7 @@ def _extract_fcf_fallback(ticker_obj: yf.Ticker, info: dict[str, Any]) -> float 
 _YF_CACHE_TTL_SEC = 900.0  # 15 minutes in-process deduplication cache
 _YF_INFO_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _YF_HIST_CACHE: dict[tuple[str, str], tuple[float, pd.DataFrame]] = {}
+_YF_COOLDOWN_UNTIL: float = 0.0  # Circuit breaker when Yahoo 429s cloud VPS IP
 _YF_LOCKS_GUARD = threading.Lock()
 _YF_TICKER_LOCKS: dict[str, threading.Lock] = {}
 
@@ -183,7 +185,99 @@ def _is_rate_limit_exc(exc: Exception) -> bool:
     return "429" in msg or "too many requests" in msg or "rate limit" in msg
 
 
+def _to_tencent_base_code(norm: str) -> str | None:
+    if norm.endswith(".HK"):
+        digits = norm[:-3]
+        return f"hk{digits.zfill(5)}" if digits.isdigit() else None
+    if "." not in norm and norm.replace("-", "").isalnum():
+        return f"us{norm}"
+    return None
+
+
+def _fetch_tencent_info_fallback(norm: str) -> dict[str, Any]:
+    """Build a yfinance-compatible info dict from Tencent Finance when Yahoo rate-limits a cloud IP."""
+    code = _to_tencent_base_code(norm)
+    if not code:
+        return {}
+    try:
+        resp = httpx.get(f"https://qt.gtimg.cn/q={code}", timeout=5.0)
+        if resp.status_code != 200 or '="' not in resp.text:
+            return {}
+        body = resp.text.split('="', 1)[1].split('";', 1)[0]
+        parts = body.split("~")
+        if len(parts) < 40:
+            return {}
+        price = _to_float(parts[3])
+        if price is None or price <= 0:
+            return {}
+
+        is_hk = norm.endswith(".HK")
+        raw_sym = parts[2].strip() if len(parts) > 2 else norm
+        full_code = f"hk{raw_sym.zfill(5)}" if is_hk else f"us{raw_sym}"
+        name = (parts[46].strip() if (not is_hk and len(parts) > 46 and parts[46].strip()) else parts[1].strip()) or norm
+        type_tag = parts[56].upper() if len(parts) > 56 else ""
+        is_etf = ("ETF" in type_tag) or ("ETF" in name.upper()) or (norm in {"VOO", "QQQM", "QQQ", "SPY", "IVV", "VTI", "SCHD", "3195.HK"})
+        pe_val = _to_float(parts[39]) if len(parts) > 39 else None
+        mkt_cap_yi = _to_float(parts[45]) if len(parts) > 45 else None
+        pb_val = _to_float(parts[51]) if (not is_hk and len(parts) > 51) else (_to_float(parts[46]) if is_hk and len(parts) > 46 else None)
+        div_pct = _to_float(parts[52]) if (not is_hk and len(parts) > 52) else None
+
+        return {
+            "shortName": name,
+            "longName": name,
+            "quoteType": "ETF" if is_etf else "EQUITY",
+            "currency": "HKD" if is_hk else "USD",
+            "financialCurrency": "HKD" if is_hk else "USD",
+            "currentPrice": price,
+            "regularMarketPrice": price,
+            "trailingPE": pe_val if (pe_val and pe_val > 0) else None,
+            "priceToBook": pb_val if (pb_val and pb_val > 0) else None,
+            "marketCap": (mkt_cap_yi * 1e8) if (mkt_cap_yi and mkt_cap_yi > 0) else None,
+            "dividendYield": (div_pct / 100.0) if (div_pct and 0 < div_pct < 30) else None,
+            "_tencent_full_code": full_code,
+            "_source": "tencent_fallback",
+        }
+    except Exception as exc:
+        logger.debug("Tencent info fallback failed for %s: %s", norm, exc)
+        return {}
+
+
+def _fetch_tencent_history_fallback(norm: str, period: str = "3y") -> pd.DataFrame:
+    """Fetch 3Y weekly price history from Tencent Finance when Yahoo rate-limits a cloud IP."""
+    info = _YF_INFO_CACHE.get(norm, (0.0, {}))[1]
+    full_code = info.get("_tencent_full_code")
+    if not full_code:
+        fb = _fetch_tencent_info_fallback(norm)
+        full_code = fb.get("_tencent_full_code") or _to_tencent_base_code(norm)
+    if not full_code:
+        return pd.DataFrame()
+    weeks = 156 if period == "3y" else 52
+    try:
+        url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={full_code},week,,,{weeks},qfq"
+        data = httpx.get(url, timeout=6.0).json()
+        node = (data.get("data") or {}).get(full_code) or {}
+        rows = node.get("qfqweek") or node.get("week") or []
+        if not rows:
+            return pd.DataFrame()
+        dates: list[str] = []
+        closes: list[float] = []
+        for r in rows:
+            if len(r) >= 3:
+                c = _to_float(r[2])
+                if c is not None and c > 0:
+                    dates.append(str(r[0]))
+                    closes.append(c)
+        if not dates:
+            return pd.DataFrame()
+        idx = pd.to_datetime(dates)
+        return pd.DataFrame({"Close": closes}, index=idx)
+    except Exception as exc:
+        logger.debug("Tencent history fallback failed for %s: %s", norm, exc)
+        return pd.DataFrame()
+
+
 def _get_ticker_info_cached(norm: str) -> dict[str, Any]:
+    global _YF_COOLDOWN_UNTIL
     now = time.time()
     cached = _YF_INFO_CACHE.get(norm)
     if cached and (now - cached[0]) < _YF_CACHE_TTL_SEC:
@@ -194,25 +288,28 @@ def _get_ticker_info_cached(norm: str) -> dict[str, Any]:
         cached = _YF_INFO_CACHE.get(norm)
         if cached and (now - cached[0]) < _YF_CACHE_TTL_SEC:
             return cached[1]
-        last_exc: Exception | None = None
-        for attempt in range(3):
+        if now >= _YF_COOLDOWN_UNTIL:
             try:
                 info = yf.Ticker(norm).info or {}
-                if info:
+                if info and (info.get("regularMarketPrice") or info.get("currentPrice") or info.get("shortName")):
                     _YF_INFO_CACHE[norm] = (time.time(), info)
-                return info
+                    return info
             except Exception as exc:
-                last_exc = exc
-                if _is_rate_limit_exc(exc) and attempt < 2:
-                    time.sleep(1.2 * (attempt + 1))
-                    continue
-                raise
-        if last_exc:
-            raise last_exc
+                if _is_rate_limit_exc(exc):
+                    logger.warning("Yahoo Finance 429 on %s — switching to Tencent Finance fallback for 5m.", norm)
+                    _YF_COOLDOWN_UNTIL = time.time() + 300.0
+                else:
+                    logger.debug("yfinance info failed for %s: %s", norm, exc)
+        # Fallback to Tencent Finance (fast, zero rate-limit on cloud VPS)
+        fb = _fetch_tencent_info_fallback(norm)
+        if fb:
+            _YF_INFO_CACHE[norm] = (time.time(), fb)
+            return fb
         return {}
 
 
 def _get_ticker_history_cached(norm: str, period: str = "3y") -> pd.DataFrame:
+    global _YF_COOLDOWN_UNTIL
     key = (norm, period)
     now = time.time()
     cached = _YF_HIST_CACHE.get(key)
@@ -224,21 +321,21 @@ def _get_ticker_history_cached(norm: str, period: str = "3y") -> pd.DataFrame:
         cached = _YF_HIST_CACHE.get(key)
         if cached and (now - cached[0]) < _YF_CACHE_TTL_SEC:
             return cached[1]
-        last_exc: Exception | None = None
-        for attempt in range(3):
+        if now >= _YF_COOLDOWN_UNTIL:
             try:
                 hist = yf.Ticker(norm).history(period=period, interval="1d")
                 if hist is not None and not hist.empty:
                     _YF_HIST_CACHE[key] = (time.time(), hist)
-                return hist
+                    return hist
             except Exception as exc:
-                last_exc = exc
-                if _is_rate_limit_exc(exc) and attempt < 2:
-                    time.sleep(1.2 * (attempt + 1))
-                    continue
-                raise
-        if last_exc:
-            raise last_exc
+                if _is_rate_limit_exc(exc):
+                    _YF_COOLDOWN_UNTIL = time.time() + 300.0
+                else:
+                    logger.debug("yfinance history failed for %s: %s", norm, exc)
+        fb_hist = _fetch_tencent_history_fallback(norm, period=period)
+        if not fb_hist.empty:
+            _YF_HIST_CACHE[key] = (time.time(), fb_hist)
+            return fb_hist
         return pd.DataFrame()
 
 

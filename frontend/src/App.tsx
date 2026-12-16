@@ -130,7 +130,7 @@ export default function App() {
   const [theme, setTheme] = useState<AppTheme>(() => loadLS("ig_theme", "blue"));
   const [viewMode, setViewMode] = useState<ViewMode>(() => loadLS("vg_view_mode", "pro"));
   const [refreshIntervalSec, setRefreshIntervalSec] = useState<number>(() =>
-    loadLS("ig_refresh_sec", 60)
+    loadLS("ig_refresh_sec", 0)
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tickerInput, setTickerInput] = useState("");
