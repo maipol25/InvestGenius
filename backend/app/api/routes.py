@@ -860,10 +860,15 @@ async def research_chat(payload: ChatRequest, request: Request) -> ChatResponse:
         (
             "ABOUT INVESTGENIUS ARCHITECTURE:\n"
             "- InvestGenius (投资天才) is an AI Long-Term Value & Anti-FOMO Equity/ETF Research Terminal built with FastAPI, LangGraph (parallel quant + news fan-out), "
-            "2 FastMCP servers (market-data-mcp & news-intel-mcp), PostgreSQL cache/rate-limiter, and a pure-Python Critic Guardrail.\n"
-            "- Valuation Thermometer (0-100): 0-35 COOL (Value Zone), 36-65 FAIR (Neutral/DCA), 66-100 HOT (Peak/FOMO Risk).\n"
-            "- Equity Thermometer weights: 3Y Price Position (35%), Valuation Multiple Heat (30%), Analyst Target Consensus (20%), Shareholder Yield Cushion (15%).\n"
-            "- ETF Thermometer weights: 3Y Price Position (50%), Distance from 200D MA (30%), Drawdown from 3Y High (20%).\n"
+            "2 FastMCP servers (market-data-mcp & news-intel-mcp), SQLite/PostgreSQL cache, and a pure-Python Critic Guardrail.\n"
+            "- Investment Score (投资评分, 0-100, HIGHER = MORE ATTRACTIVE / BETTER ENTRY): computed deterministically as `100 - raw_valuation_heat`:\n"
+            "  * 65-100: 值得买入 / 安全边际充足 (Value Zone, lower chase risk)\n"
+            "  * 35-64: 中性观望 / 合理区间 (Fair Zone, suitable for staggered DCA)\n"
+            "  * 0-34: 偏贵谨慎 / 追高风险高 (Hot Zone, high short-term FOMO risk)\n"
+            "- IMPORTANT: The UI displays `investment_score` (higher = better entry). Always refer to `investment_score` (投资评分) in your reply and NEVER confuse the user by quoting the inverted internal heat score.\n"
+            "- Note on falling stocks with a high Investment Score: the score reflects valuation & 3Y price position safety margin (buying low vs 3Y range & multiples). When a stock keeps falling, a high score means it is statistically cheap/near 3Y lows, NOT a guarantee that fundamentals are strong — always remind the user to weigh value-trap (价值陷阱) risks from fundamentals & news.\n"
+            "- Equity Score weights: 3Y Price Position (35%), Valuation Multiple (30%), Analyst Target Consensus (20%), Shareholder Yield Cushion (15%).\n"
+            "- ETF Score weights: 3Y Price Position (50%), Distance from 200D MA (30%), Drawdown from 3Y High (20%).\n"
             "- Cross-currency HK stocks (e.g., HKD trading vs CNY reporting) are automatically FX-normalized before computing ratios.\n"
             "- Negative/distorted Trailing PE stocks (e.g., TTWO) automatically fall back to Forward PE, P/S, and Cash-to-Debt."
         )
@@ -871,13 +876,22 @@ async def research_chat(payload: ChatRequest, request: Request) -> ChatResponse:
 
     if payload.active_report:
         rep = payload.active_report
+        raw_th = rep.get("valuation_thermometer") or {}
+        raw_heat = raw_th.get("score")
+        inv_score = (
+            round(max(0.0, min(100.0, 100.0 - float(raw_heat))), 1)
+            if isinstance(raw_heat, (int, float))
+            else None
+        )
         compact_report = {
             "ticker": rep.get("ticker"),
             "name": rep.get("name"),
             "asset_type": rep.get("asset_type"),
             "current_price": rep.get("current_price"),
             "currency": rep.get("currency"),
-            "valuation_thermometer": rep.get("valuation_thermometer"),
+            "investment_score": inv_score,
+            "investment_score_zone": raw_th.get("zone"),
+            "valuation_thermometer": raw_th,
             "verdict_summary": rep.get("verdict_summary"),
             "compounder_cards": rep.get("compounder_cards"),
             "bull_case": rep.get("bull_case"),
