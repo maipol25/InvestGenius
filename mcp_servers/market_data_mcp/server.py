@@ -243,7 +243,7 @@ def _fetch_tencent_info_fallback(norm: str) -> dict[str, Any]:
 
 
 def _fetch_tencent_history_fallback(norm: str, period: str = "3y") -> pd.DataFrame:
-    """Fetch 3Y weekly price history from Tencent Finance when Yahoo rate-limits a cloud IP."""
+    """Fetch historical price data (up to 10Y) from Tencent Finance when Yahoo rate-limits a cloud IP."""
     info = _YF_INFO_CACHE.get(norm, (0.0, {}))[1]
     full_code = info.get("_tencent_full_code")
     if not full_code:
@@ -251,26 +251,42 @@ def _fetch_tencent_history_fallback(norm: str, period: str = "3y") -> pd.DataFra
         full_code = fb.get("_tencent_full_code") or _to_tencent_base_code(norm)
     if not full_code:
         return pd.DataFrame()
-    weeks = 156 if period == "3y" else 52
+    ktype = "day" if period in {"1mo", "3mo", "6mo", "1y"} else "week"
+    count_map = {
+        "1mo": 30,
+        "3mo": 90,
+        "6mo": 140,
+        "1y": 260,
+        "3y": 160,
+        "5y": 265,
+        "10y": 525,
+    }
+    bars = count_map.get(period, 160)
     try:
-        url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={full_code},week,,,{weeks},qfq"
+        url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={full_code},{ktype},,,{bars},qfq"
         data = httpx.get(url, timeout=6.0).json()
         node = (data.get("data") or {}).get(full_code) or {}
-        rows = node.get("qfqweek") or node.get("week") or []
+        rows = node.get(f"qfq{ktype}") or node.get(ktype) or []
         if not rows:
             return pd.DataFrame()
         dates: list[str] = []
         closes: list[float] = []
+        highs: list[float] = []
+        lows: list[float] = []
         for r in rows:
             if len(r) >= 3:
                 c = _to_float(r[2])
                 if c is not None and c > 0:
                     dates.append(str(r[0]))
                     closes.append(c)
+                    h = _to_float(r[3]) if len(r) >= 4 else c
+                    lo = _to_float(r[4]) if len(r) >= 5 else c
+                    highs.append(h if (h and h > 0) else c)
+                    lows.append(lo if (lo and lo > 0) else c)
         if not dates:
             return pd.DataFrame()
         idx = pd.to_datetime(dates)
-        return pd.DataFrame({"Close": closes}, index=idx)
+        return pd.DataFrame({"Close": closes, "High": highs, "Low": lows}, index=idx)
     except Exception as exc:
         logger.debug("Tencent history fallback failed for %s: %s", norm, exc)
         return pd.DataFrame()
@@ -620,6 +636,124 @@ def fetch_etf_fundamentals(ticker: str) -> EtfFundamentals:
         valuation_thermometer=thermometer,
         missing_fields=missing,
     )
+
+
+def fetch_price_history_filtered(
+    ticker: str,
+    *,
+    range_key: str = "3y",
+    granularity: str = "week",
+) -> dict[str, Any]:
+    """Fetch flexible historical price series (1m..10y) resampled by day/week/month/year."""
+    norm = normalize_ticker(ticker)
+    period_map = {
+        "1m": "1mo",
+        "6m": "6mo",
+        "1y": "1y",
+        "3y": "3y",
+        "5y": "5y",
+        "10y": "10y",
+    }
+    yf_period = period_map.get(range_key, "3y")
+    hist = _get_ticker_history_cached(norm, period=yf_period)
+    if hist is None or hist.empty or "Close" not in hist.columns:
+        return {
+            "ticker": norm,
+            "range": range_key,
+            "granularity": granularity,
+            "high": None,
+            "low": None,
+            "change_pct": None,
+            "points": [],
+        }
+
+    cols = ["Close"]
+    if "High" in hist.columns:
+        cols.append("High")
+    if "Low" in hist.columns:
+        cols.append("Low")
+    df = hist[cols].dropna(subset=["Close"]).copy()
+    if df.empty:
+        return {
+            "ticker": norm,
+            "range": range_key,
+            "granularity": granularity,
+            "high": None,
+            "low": None,
+            "change_pct": None,
+            "points": [],
+        }
+
+    # Compute 200D MA on raw series before resampling (approx 40 bars if weekly)
+    avg_gap_days = 7.0
+    if len(df.index) >= 3:
+        diffs = df.index.to_series().diff().dropna().dt.days
+        if not diffs.empty:
+            avg_gap_days = max(1.0, float(diffs.median()))
+    ma_window = 200 if avg_gap_days <= 2.5 else 40
+    df["MA200"] = df["Close"].rolling(window=ma_window, min_periods=min(10, ma_window)).mean()
+
+    if granularity == "day":
+        sampled = df
+        date_fmt = "%Y-%m-%d"
+    elif granularity == "month":
+        agg: dict[str, str] = {"Close": "last", "MA200": "last"}
+        if "High" in df.columns:
+            agg["High"] = "max"
+        if "Low" in df.columns:
+            agg["Low"] = "min"
+        sampled = df.resample("ME").agg(agg).dropna(subset=["Close"])
+        date_fmt = "%Y-%m"
+    elif granularity == "year":
+        agg = {"Close": "last", "MA200": "last"}
+        if "High" in df.columns:
+            agg["High"] = "max"
+        if "Low" in df.columns:
+            agg["Low"] = "min"
+        sampled = df.resample("YE").agg(agg).dropna(subset=["Close"])
+        date_fmt = "%Y"
+    else:
+        agg = {"Close": "last", "MA200": "last"}
+        if "High" in df.columns:
+            agg["High"] = "max"
+        if "Low" in df.columns:
+            agg["Low"] = "min"
+        sampled = df.resample("W-FRI").agg(agg).dropna(subset=["Close"])
+        date_fmt = "%Y-%m-%d"
+
+    points: list[dict[str, Any]] = []
+    for ts, row in sampled.iterrows():
+        c_val = safe_round(float(row["Close"]), 2)
+        if c_val is None:
+            continue
+        pt: dict[str, Any] = {
+            "date": ts.strftime(date_fmt),
+            "close": c_val,
+            "ma_200d": safe_round(float(row["MA200"]), 2) if pd.notna(row["MA200"]) else None,
+        }
+        if "High" in sampled.columns and pd.notna(row["High"]):
+            pt["high"] = safe_round(float(row["High"]), 2)
+        if "Low" in sampled.columns and pd.notna(row["Low"]):
+            pt["low"] = safe_round(float(row["Low"]), 2)
+        points.append(pt)
+
+    closes = [p["close"] for p in points]
+    period_high = safe_round(max(closes), 2) if closes else None
+    period_low = safe_round(min(closes), 2) if closes else None
+    change_pct = (
+        round(((closes[-1] - closes[0]) / closes[0]) * 100.0, 2)
+        if len(closes) >= 2 and closes[0] > 0
+        else None
+    )
+    return {
+        "ticker": norm,
+        "range": range_key,
+        "granularity": granularity,
+        "high": period_high,
+        "low": period_low,
+        "change_pct": change_pct,
+        "points": points,
+    }
 
 
 def fetch_price_history(ticker: str, period: str = "3y") -> list[PricePoint]:

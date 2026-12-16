@@ -332,22 +332,46 @@ class LLMRouter:
         self,
         *,
         system_prompt: str,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         temperature: float = 0.35,
     ) -> tuple[str, LLMUsage]:
-        """Multi-turn plain-text chat completion reusing the resilient OpenRouter fallback chain."""
-        full_messages = [{"role": "system", "content": system_prompt}, *messages]
+        """Multi-turn chat completion (supports multimodal image_url blocks) with resilient fallback."""
+        full_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}, *messages]
         start_ts = time.perf_counter()
         total_p = 0
         total_c = 0
         total_attempts = 0
         errors: list[str] = []
 
-        for model in self.model_chain:
+        def _strip_images(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            plain: list[dict[str, Any]] = []
+            for m in msgs:
+                c = m.get("content")
+                if isinstance(c, list):
+                    texts = [
+                        str(p.get("text") or "")
+                        for p in c
+                        if isinstance(p, dict) and p.get("type") == "text"
+                    ]
+                    img_cnt = sum(1 for p in c if isinstance(p, dict) and p.get("type") == "image_url")
+                    note = f"\n[{img_cnt} image(s) attached — current fallback model is text-only]" if img_cnt else ""
+                    plain.append({"role": m.get("role", "user"), "content": ("\n".join(texts) + note).strip()})
+                else:
+                    plain.append(m)
+            return plain
+
+        has_images = any(
+            isinstance(m.get("content"), list)
+            and any(isinstance(p, dict) and p.get("type") == "image_url" for p in m["content"])
+            for m in full_messages
+        )
+
+        for idx, model in enumerate(self.model_chain):
+            use_msgs = full_messages if (not has_images or "vl" in model.lower() or "omni" in model.lower() or "gemma-4" in model.lower() or idx == 0) else _strip_images(full_messages)
             try:
                 raw_text, p_tok, c_tok, attempts = await self._call_model_with_backoff(
                     model=model,
-                    messages=full_messages,
+                    messages=use_msgs,
                     temperature=temperature,
                 )
                 total_p += p_tok

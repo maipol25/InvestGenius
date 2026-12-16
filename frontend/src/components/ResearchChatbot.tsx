@@ -4,9 +4,11 @@ import {
   Check,
   ChevronDown,
   Copy,
+  FileSpreadsheet,
   GripHorizontal,
   Loader2,
   MessageSquare,
+  Paperclip,
   Send,
   Sparkles,
   Trash2,
@@ -14,9 +16,50 @@ import {
 } from "lucide-react";
 import { AnalysisReport, ChatMessage, Language } from "../types/report";
 import { t } from "../i18n/translations";
-import { sendResearchChat } from "../lib/api";
+import { parseChatFile, sendResearchChat } from "../lib/api";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { FloatingWindow } from "./FloatingWindow";
+
+interface LocalChatMessage extends ChatMessage {
+  images?: string[];
+  files?: string[];
+}
+
+interface PendingFile {
+  filename: string;
+  text: string;
+}
+
+async function compressImageToDataUrl(file: File | Blob, maxDim = 1280): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Failed to read image"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => resolve(String(reader.result));
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(String(reader.result));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL("image/jpeg", 0.85));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 interface Props {
   lang: Language;
@@ -33,10 +76,15 @@ export const ResearchChatbot: React.FC<Props> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<LocalChatMessage[]>([]);
+  const [pendingImages, setPendingImages] = useState<string[]>([]);
+  const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
+  const [isUploadingFile, setIsUploadingFile] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -44,14 +92,80 @@ export const ResearchChatbot: React.FC<Props> = ({
     }
   }, [messages, open]);
 
+  const handleFilesSelected = async (fileList: FileList | File[]) => {
+    const arr = Array.from(fileList);
+    if (!arr.length) return;
+    setUploadError(null);
+    for (const file of arr) {
+      if (file.type.startsWith("image/")) {
+        if (pendingImages.length >= 4) break;
+        try {
+          const dataUrl = await compressImageToDataUrl(file);
+          setPendingImages((prev) => (prev.length < 4 ? [...prev, dataUrl] : prev));
+        } catch {
+          setUploadError(lang === "zh" ? "图片读取失败" : "Failed to read image");
+        }
+      } else {
+        setIsUploadingFile(true);
+        try {
+          const parsed = await parseChatFile(file);
+          setPendingFiles((prev) =>
+            prev.length < 4 ? [...prev, { filename: parsed.filename, text: parsed.text }] : prev
+          );
+        } catch (err) {
+          setUploadError(err instanceof Error ? err.message : "File upload failed");
+        } finally {
+          setIsUploadingFile(false);
+        }
+      }
+    }
+  };
+
+  const handlePaste = async (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const imgFiles: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (it.kind === "file" && it.type.startsWith("image/")) {
+        const f = it.getAsFile();
+        if (f) imgFiles.push(f);
+      }
+    }
+    if (imgFiles.length > 0) {
+      e.preventDefault();
+      await handleFilesSelected(imgFiles);
+    }
+  };
+
   const ask = async (text: string) => {
     const trimmed = text.trim();
-    if (!trimmed || isSending) return;
+    const imgs = [...pendingImages];
+    const files = [...pendingFiles];
+    if ((!trimmed && imgs.length === 0 && files.length === 0) || isSending) return;
 
-    const userMsg: ChatMessage = { role: "user", content: trimmed };
+    const displayLabel =
+      trimmed ||
+      (imgs.length > 0
+        ? lang === "zh"
+          ? "请帮我分析这张截图并直接给出结论"
+          : "Analyze this screenshot and give a direct verdict"
+        : lang === "zh"
+        ? "请帮我分析上传的文件并给出结论"
+        : "Analyze the uploaded file and give a direct verdict");
+
+    const userMsg: LocalChatMessage = {
+      role: "user",
+      content: displayLabel,
+      images: imgs.length > 0 ? imgs : undefined,
+      files: files.length > 0 ? files.map((f) => f.filename) : undefined,
+    };
     const nextHistory = [...messages, userMsg];
     setMessages(nextHistory);
     setInput("");
+    setPendingImages([]);
+    setPendingFiles([]);
+    setUploadError(null);
     setIsSending(true);
 
     try {
@@ -61,6 +175,8 @@ export const ResearchChatbot: React.FC<Props> = ({
         language: lang,
         activeReport,
         portfolioSummary,
+        images: imgs,
+        fileContexts: files,
         bypassPasscode: passcode,
       });
       setMessages([
@@ -219,7 +335,34 @@ export const ResearchChatbot: React.FC<Props> = ({
                   {msg.role === "assistant" ? (
                     <MarkdownRenderer content={msg.content} />
                   ) : (
-                    msg.content
+                    <div className="space-y-1.5">
+                      {msg.images && msg.images.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {msg.images.map((src, i) => (
+                            <img
+                              key={i}
+                              src={src}
+                              alt="uploaded"
+                              className="max-h-28 max-w-[180px] rounded-lg border border-white/30 object-cover"
+                            />
+                          ))}
+                        </div>
+                      )}
+                      {msg.files && msg.files.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {msg.files.map((fn, i) => (
+                            <span
+                              key={i}
+                              className="inline-flex items-center gap-1 rounded-md bg-slate-950/20 px-2 py-0.5 text-[10px] font-semibold"
+                            >
+                              <FileSpreadsheet className="h-3 w-3" />
+                              {fn}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <div>{msg.content}</div>
+                    </div>
                   )}
                 </div>
                 {msg.role === "assistant" && (
@@ -260,6 +403,53 @@ export const ResearchChatbot: React.FC<Props> = ({
             )}
           </div>
 
+          {/* Attachment Previews (Images / PDF / Excel) */}
+          {(pendingImages.length > 0 || pendingFiles.length > 0 || isUploadingFile || uploadError) && (
+            <div className="border-t border-slate-800 bg-slate-900/70 px-3 py-2">
+              {uploadError && <div className="mb-1 text-[11px] text-rose-500">{uploadError}</div>}
+              <div className="flex flex-wrap items-center gap-2">
+                {pendingImages.map((src, idx) => (
+                  <div key={idx} className="relative">
+                    <img
+                      src={src}
+                      alt="preview"
+                      className="h-12 w-12 rounded-lg border border-cyan-500/40 object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setPendingImages((prev) => prev.filter((_, i) => i !== idx))}
+                      className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-[10px] text-white"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+                {pendingFiles.map((f, idx) => (
+                  <span
+                    key={idx}
+                    className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2 py-1 text-[11px] font-medium text-cyan-500"
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5" />
+                    <span className="max-w-[140px] truncate">{f.filename}</span>
+                    <button
+                      type="button"
+                      onClick={() => setPendingFiles((prev) => prev.filter((_, i) => i !== idx))}
+                      className="ml-0.5 text-rose-400 hover:text-rose-300"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                {isUploadingFile && (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-cyan-400">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    {lang === "zh" ? "解析文件中..." : "Parsing file..."}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Input */}
           <form
             onSubmit={(e) => {
@@ -269,16 +459,48 @@ export const ResearchChatbot: React.FC<Props> = ({
             className="flex items-center gap-2 border-t border-slate-800 bg-slate-900/80 p-3"
           >
             <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept="image/*,.pdf,.xlsx,.xls,.csv,.txt,.md,.json"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files) void handleFilesSelected(e.target.files);
+                e.target.value = "";
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              title={
+                lang === "zh"
+                  ? "上传图片 / PDF / Excel / CSV（也支持直接 Ctrl+V 粘贴截图）"
+                  : "Upload image, PDF, Excel, CSV (or Ctrl+V paste screenshot)"
+              }
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-950 text-slate-400 transition hover:border-cyan-500/50 hover:text-cyan-400"
+            >
+              <Paperclip className="h-4 w-4" />
+            </button>
+            <input
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder={t(lang, "copilotPlaceholder")}
+              onPaste={(e) => void handlePaste(e)}
+              placeholder={
+                lang === "zh"
+                  ? "提问 / Ctrl+V 粘贴截图 / 点左侧上传 PDF·Excel..."
+                  : "Ask, Ctrl+V screenshot, or attach PDF/Excel..."
+              }
               className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
             />
             <button
               type="submit"
-              disabled={isSending || !input.trim()}
-              className="flex h-8 w-8 items-center justify-center rounded-xl bg-cyan-500 text-slate-950 transition hover:bg-cyan-400 disabled:opacity-40"
+              disabled={
+                isSending ||
+                isUploadingFile ||
+                (!input.trim() && pendingImages.length === 0 && pendingFiles.length === 0)
+              }
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-cyan-500 text-slate-950 transition hover:bg-cyan-400 disabled:opacity-40"
             >
               <Send className="h-3.5 w-3.5" />
             </button>

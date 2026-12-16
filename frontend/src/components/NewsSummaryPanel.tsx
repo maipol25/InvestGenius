@@ -158,7 +158,7 @@ export const NewsSummaryPanel: React.FC<Props> = ({
               {summary.key_points.map((pt, idx) => (
                 <div
                   key={idx}
-                  className="flex flex-col gap-1 rounded-xl border border-slate-700/60 bg-slate-900/50 px-3.5 py-2.5 sm:flex-row sm:items-start sm:gap-3"
+                  className="vg-inner-card flex flex-col gap-1.5 px-3.5 py-2.5 sm:flex-row sm:items-start sm:gap-3"
                 >
                   <div className="mt-0.5">{impactBadge(pt.impact)}</div>
                   <div className="min-w-0 flex-1">

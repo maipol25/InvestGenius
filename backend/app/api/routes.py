@@ -7,9 +7,10 @@ import time
 from typing import Any, AsyncIterator, Literal
 
 import httpx
+import io
 import yfinance as yf
 from pathlib import Path
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -440,6 +441,23 @@ async def get_usd_hkd_rate() -> dict[str, Any]:
     return {"pair": "USD/HKD", "rate": rate}
 
 
+@router.get("/history/{ticker}")
+async def get_filtered_history(
+    ticker: str,
+    range: Literal["1m", "6m", "1y", "3y", "5y", "10y"] = Query(default="3y"),
+    granularity: Literal["day", "week", "month", "year"] = Query(default="week"),
+) -> dict[str, Any]:
+    """Return historical price series up to 10 years, resampled by day/week/month/year."""
+    from mcp_servers.market_data_mcp.server import fetch_price_history_filtered
+
+    return await asyncio.to_thread(
+        fetch_price_history_filtered,
+        ticker,
+        range_key=range,
+        granularity=granularity,
+    )
+
+
 @router.get("/snapshot/{ticker}", response_model=AnalysisReport)
 async def get_ticker_snapshot(
     ticker: str,
@@ -552,12 +570,19 @@ class ChatMessage(BaseModel):
     content: str = Field(..., min_length=1, max_length=4000)
 
 
+class ChatFileContext(BaseModel):
+    filename: str = Field(..., max_length=200)
+    text: str = Field(..., max_length=16000)
+
+
 class ChatRequest(BaseModel):
-    message: str = Field(..., min_length=1, max_length=2000)
+    message: str = Field(default="", max_length=4000)
     history: list[ChatMessage] = Field(default_factory=list, max_length=16)
     language: Literal["en", "zh"] = "en"
     active_report: dict[str, Any] | None = None
     portfolio_summary: dict[str, Any] | None = None
+    images: list[str] = Field(default_factory=list, max_length=4)
+    file_contexts: list[ChatFileContext] = Field(default_factory=list, max_length=4)
     bypass_passcode: str | None = None
 
 
@@ -940,17 +965,47 @@ async def research_chat(payload: ChatRequest, request: Request) -> ChatResponse:
         )
 
     system_prompt = (
-        "You are InvestGenius Copilot (投资天才 AI 助手), a sharp, objective, long-term equity & ETF research assistant embedded in the InvestGenius trading terminal.\n"
+        "You are InvestGenius Copilot (投资天才 AI 助手), a decisive, candid senior buy-side portfolio manager & equity research partner embedded in the user's private terminal.\n"
         f"{lang_note}\n"
         "RULES:\n"
-        "1. Base all numerical answers strictly on ACTIVE ASSET REPORT CONTEXT and USER PAPER PORTFOLIO CONTEXT below. Never invent prices or ratios.\n"
-        "2. When the user asks about their holdings, reference their actual cost basis, unrealized P&L, and position weight to offer disciplined risk-management perspectives (e.g., position sizing, staggered DCA, concentration awareness).\n"
-        "3. Always remain educational and objective; never guarantee returns. End investment-decision replies with a brief reminder that this is for research only, not financial advice.\n\n"
+        "1. BE DIRECT AND DECISIVE: When the user asks whether to buy, sell, add, trim, or hold, ALWAYS give a clear, unambiguous recommendation in the VERY FIRST LINE (e.g., **结论：建议分批小仓位买入 / 建议先观望等待回踩 / 建议逢高减仓 / 建议继续持有**), along with concrete price zones, position-sizing % suggestions, and 2-3 core data-backed reasons.\n"
+        "2. STRICTLY FORBIDDEN: NEVER dodge the question with phrases like '我不能替你做决定', '我没有资格告诉你买不买', '作为AI研究助手无法提供买卖建议', or lecture the user with disclaimers at the top! The user wants a clear analytical stance, not wishy-washy hedging. Put at most a single brief italic line at the very bottom (*注：以上为基于量化数据的研究观点，不构成持牌投顾建议。*).\n"
+        "3. Base all numerical answers strictly on ACTIVE ASSET REPORT CONTEXT, USER PAPER PORTFOLIO CONTEXT, and any uploaded images/documents. Never invent prices or ratios.\n"
+        "4. When the user asks about their holdings, reference their actual cost basis, unrealized P&L, and position weight to offer concrete action plans.\n"
+        "5. If screenshots or uploaded files (PDF, Excel, CSV, TXT) are provided, analyze their contents directly and integrate them into your verdict.\n\n"
         + "\n\n".join(context_blocks)
     )
 
-    chat_messages = [{"role": m.role, "content": m.content} for m in payload.history[-10:]]
-    chat_messages.append({"role": "user", "content": payload.message})
+    chat_messages: list[dict[str, Any]] = [
+        {"role": m.role, "content": m.content} for m in payload.history[-10:]
+    ]
+
+    user_text_parts: list[str] = []
+    if payload.file_contexts:
+        for fc in payload.file_contexts[:4]:
+            user_text_parts.append(
+                f"[Uploaded File: {fc.filename}]\n{fc.text[:8000]}"
+            )
+    if payload.message.strip():
+        user_text_parts.append(payload.message.strip())
+    elif payload.images:
+        user_text_parts.append(
+            "请结合这张截图和当前标的/持仓信息，直接给我清晰的分析与操作结论。"
+            if payload.language == "zh"
+            else "Analyze this screenshot in the context of the active stock/portfolio and give me a direct verdict."
+        )
+
+    combined_text = "\n\n".join(user_text_parts).strip() or "Analyze this."
+    valid_images = [
+        img for img in payload.images[:4] if isinstance(img, str) and img.startswith("data:image/")
+    ]
+    if valid_images:
+        content_blocks: list[dict[str, Any]] = [{"type": "text", "text": combined_text}]
+        for img_url in valid_images:
+            content_blocks.append({"type": "image_url", "image_url": {"url": img_url}})
+        chat_messages.append({"role": "user", "content": content_blocks})
+    else:
+        chat_messages.append({"role": "user", "content": combined_text})
 
     try:
         router = get_llm_router()
@@ -1037,3 +1092,51 @@ async def summarize_news(payload: NewsSummarizeRequest, request: Request) -> New
     except Exception as exc:
         logger.exception("News summarize endpoint failed")
         raise HTTPException(status_code=502, detail=f"AI 资讯总结暂时不可用: {exc}") from exc
+
+
+@router.post("/chat/parse-file")
+async def parse_chat_attachment(file: UploadFile = File(...)) -> dict[str, Any]:
+    """Extract text/tables from uploaded PDF, Excel (.xlsx/.xls), CSV, TXT, MD, or JSON for AI Copilot."""
+    filename = file.filename or "attachment"
+    ext = Path(filename).suffix.lower()
+    raw = await file.read()
+    if len(raw) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File too large (max 10 MB).")
+
+    text = ""
+    try:
+        if ext == ".pdf":
+            from pypdf import PdfReader
+
+            reader = PdfReader(io.BytesIO(raw))
+            pages = [page.extract_text() or "" for page in reader.pages[:25]]
+            text = "\n\n".join(p.strip() for p in pages if p.strip())
+        elif ext in {".xlsx", ".xls"}:
+            import pandas as pd
+
+            sheets = pd.read_excel(io.BytesIO(raw), sheet_name=None)
+            parts: list[str] = []
+            for sname, df in list(sheets.items())[:5]:
+                parts.append(f"### Sheet: {sname}\n{df.head(80).to_csv(index=False)}")
+            text = "\n\n".join(parts)
+        elif ext == ".csv":
+            text = raw.decode("utf-8", errors="replace")
+        elif ext in {".txt", ".md", ".json", ".log"}:
+            text = raw.decode("utf-8", errors="replace")
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported document format '{ext}'. Supported: PDF, XLSX, XLS, CSV, TXT, MD, JSON, or images.",
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Failed to parse '{filename}': {exc}") from exc
+
+    cleaned = text.strip()[:12000]
+    if not cleaned:
+        raise HTTPException(
+            status_code=400,
+            detail=f"No readable text extracted from '{filename}' (if it is a scanned PDF, paste a screenshot instead).",
+        )
+    return {"filename": filename, "text": cleaned, "char_count": len(cleaned)}

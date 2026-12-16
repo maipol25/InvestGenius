@@ -941,7 +941,7 @@ export default function App() {
               {/* If Snapshot mode: show On-Demand AI CTA + Raw Latest News instead of empty Debate */}
               {isSnapshotMode ? (
                 <>
-                  <section className="rounded-2xl border border-cyan-500/30 bg-gradient-to-r from-cyan-950/40 via-slate-900/80 to-emerald-950/30 p-5">
+                  <section className="vg-cta-banner p-5">
                     <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-center">
                       <div className="space-y-1">
                         <h3 className="flex items-center gap-2 text-sm font-bold text-white">

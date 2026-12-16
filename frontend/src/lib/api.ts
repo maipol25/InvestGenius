@@ -134,6 +134,35 @@ export async function fetchUsdHkdRate(): Promise<number> {
   }
 }
 
+export interface FilteredHistoryResponse {
+  ticker: string;
+  range: "1m" | "6m" | "1y" | "3y" | "5y" | "10y";
+  granularity: "day" | "week" | "month" | "year";
+  high: number | null;
+  low: number | null;
+  change_pct: number | null;
+  points: Array<{
+    date: string;
+    close: number;
+    high?: number | null;
+    low?: number | null;
+    ma_200d?: number | null;
+  }>;
+}
+
+export async function fetchFilteredHistory(
+  ticker: string,
+  range: "1m" | "6m" | "1y" | "3y" | "5y" | "10y",
+  granularity: "day" | "week" | "month" | "year"
+): Promise<FilteredHistoryResponse> {
+  const res = await fetch(
+    `/api/history/${encodeURIComponent(ticker)}?range=${range}&granularity=${granularity}`,
+    { credentials: "same-origin" }
+  );
+  if (!res.ok) throw new Error(`Failed to fetch history (${res.status})`);
+  return res.json();
+}
+
 export async function fetchTickerSnapshot(
   ticker: string,
   lang: Language,
@@ -209,16 +238,42 @@ export async function summarizeRecentNews(params: {
   return res.json();
 }
 
+export async function parseChatFile(
+  file: File
+): Promise<{ filename: string; text: string; char_count: number }> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch("/api/chat/parse-file", {
+    method: "POST",
+    credentials: "same-origin",
+    body: form,
+  });
+  if (!res.ok) {
+    let msg = `Failed to parse ${file.name} (${res.status})`;
+    try {
+      const errData = await res.json();
+      if (errData?.detail) msg = String(errData.detail);
+    } catch {
+      // keep fallback
+    }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
 export async function sendResearchChat(params: {
   message: string;
   history: ChatMessage[];
   language: Language;
   activeReport?: AnalysisReport | null;
   portfolioSummary?: Record<string, unknown> | null;
+  images?: string[];
+  fileContexts?: Array<{ filename: string; text: string }>;
   bypassPasscode?: string;
 }): Promise<{ reply: string; model_used: string; latency_ms: number }> {
   const res = await fetch("/api/chat", {
     method: "POST",
+    credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       message: params.message,
@@ -226,6 +281,9 @@ export async function sendResearchChat(params: {
       language: params.language,
       active_report: params.activeReport ?? null,
       portfolio_summary: params.portfolioSummary ?? null,
+      images: params.images && params.images.length > 0 ? params.images : undefined,
+      file_contexts:
+        params.fileContexts && params.fileContexts.length > 0 ? params.fileContexts : undefined,
       bypass_passcode: params.bypassPasscode || undefined,
     }),
   });
