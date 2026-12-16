@@ -1,5 +1,5 @@
 import React from "react";
-import { AlertTriangle, Award, Gauge, Loader2, Sparkles, Star } from "lucide-react";
+import { AlertTriangle, Award, FileText, Gauge, Loader2, Sparkles, Star } from "lucide-react";
 import { AnalysisReport, EquityFundamentals, Language, QuoteItem } from "../types/report";
 import { t } from "../i18n/translations";
 
@@ -12,6 +12,9 @@ interface Props {
   isWatchlisted: boolean;
   onToggleWatchlist: () => void;
   onRunAiAnalysis: () => void;
+  hasAiReport?: boolean;
+  isFreshAiReport?: boolean;
+  onOpenAiReport?: () => void;
   isLoading: boolean;
 }
 
@@ -24,6 +27,9 @@ export const ValuationThermometer: React.FC<Props> = ({
   isWatchlisted,
   onToggleWatchlist,
   onRunAiAnalysis,
+  hasAiReport = false,
+  isFreshAiReport = false,
+  onOpenAiReport,
   isLoading,
 }) => {
   const { valuation_thermometer: th } = report;
@@ -162,6 +168,30 @@ export const ValuationThermometer: React.FC<Props> = ({
                 ? t(lang, "runAiBtn")
                 : t(lang, "rerunLive")}
             </button>
+
+            {hasAiReport && onOpenAiReport && (
+              <button
+                type="button"
+                onClick={onOpenAiReport}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                  isFreshAiReport
+                    ? "animate-bounce bg-violet-500 text-white shadow-[0_0_18px_rgba(139,92,246,0.55)] ring-2 ring-violet-300/60 hover:bg-violet-400"
+                    : "border border-violet-500/40 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25"
+                }`}
+              >
+                <FileText className="h-3.5 w-3.5" />
+                {isFreshAiReport
+                  ? lang === "zh"
+                    ? "查看刚生成的 AI 分析"
+                    : "View New AI Analysis"
+                  : lang === "zh"
+                  ? "查看 AI 分析报告"
+                  : "View AI Report"}
+                {isFreshAiReport && (
+                  <span className="ml-0.5 h-2 w-2 rounded-full bg-emerald-300" />
+                )}
+              </button>
+            )}
           </div>
 
           {report.verdict_summary ? (

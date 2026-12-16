@@ -6,6 +6,7 @@ import logging
 import time
 from typing import Any, AsyncIterator, Literal
 
+import httpx
 import yfinance as yf
 from pathlib import Path
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -393,7 +394,7 @@ async def analyze_stream(payload: AnalyzeStreamRequest, request: Request) -> Str
 # ==============================================================================
 
 _QUOTE_MEM_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
-_QUOTE_CACHE_TTL_SEC = 60.0
+_QUOTE_CACHE_TTL_SEC = 120.0
 _USD_HKD_CACHE: tuple[float, float] | None = None
 _USD_HKD_TTL_SEC = 3600.0
 
@@ -404,6 +405,20 @@ def _fetch_usd_hkd_sync() -> float:
     if _USD_HKD_CACHE and (now - _USD_HKD_CACHE[0]) < _USD_HKD_TTL_SEC:
         return _USD_HKD_CACHE[1]
     rate = 7.78
+    # Primary: Tencent Finance FX endpoint (fast, zero-key, no cloud IP rate-limit)
+    try:
+        resp = httpx.get("https://qt.gtimg.cn/q=whUSDHKD", timeout=4.0)
+        if resp.status_code == 200 and "~" in resp.text:
+            parts = resp.text.split("~")
+            if len(parts) > 3 and parts[3]:
+                val = float(parts[3])
+                if 7.0 < val < 8.5:
+                    rate = round(val, 4)
+                    _USD_HKD_CACHE = (now, rate)
+                    return rate
+    except Exception as exc:
+        logger.debug("Tencent USD/HKD FX lookup failed: %s", exc)
+    # Fallback: yfinance
     try:
         t = yf.Ticker("USDHKD=X")
         fi = t.fast_info
@@ -561,6 +576,82 @@ def _search_tickers_sync(query: str) -> list[SearchResultItem]:
     return results
 
 
+def _to_tencent_quote_code(norm_ticker: str) -> str | None:
+    if norm_ticker.endswith(".HK"):
+        digits = norm_ticker[:-3]
+        if digits.isdigit():
+            return f"hk{digits.zfill(5)}"
+        return None
+    if "." not in norm_ticker and norm_ticker.replace("-", "").isalnum():
+        return f"us{norm_ticker}"
+    return None
+
+
+def _fetch_tencent_batch_quotes_sync(norm_tickers: list[str]) -> dict[str, QuoteItem]:
+    """Fetch US & HK quotes in a single fast HTTP request via Tencent Finance (avoids Yahoo 429 on VPS)."""
+    from mcp_servers.market_data_mcp.calculators import safe_round
+
+    code_to_ticker: dict[str, str] = {}
+    for tk in norm_tickers:
+        code = _to_tencent_quote_code(tk)
+        if code:
+            code_to_ticker[code] = tk
+
+    if not code_to_ticker:
+        return {}
+
+    now = time.time()
+    results: dict[str, QuoteItem] = {}
+    try:
+        query = ",".join(code_to_ticker.keys())
+        resp = httpx.get(f"https://qt.gtimg.cn/q={query}", timeout=5.0)
+        if resp.status_code != 200:
+            return {}
+        for line in resp.text.splitlines():
+            line = line.strip()
+            if not line.startswith("v_") or '="' not in line:
+                continue
+            lhs, rhs = line.split('="', 1)
+            code = lhs[2:]
+            norm = code_to_ticker.get(code)
+            if not norm:
+                continue
+            body = rhs.rstrip('";')
+            parts = body.split("~")
+            if len(parts) < 33:
+                continue
+            try:
+                price_val = float(parts[3]) if parts[3] else None
+                prev_val = float(parts[4]) if parts[4] else None
+                if price_val is None or price_val <= 0:
+                    continue
+                price = safe_round(price_val, 3)
+                prev_close = safe_round(prev_val, 3) if (prev_val and prev_val > 0) else None
+                change = round(float(parts[31]), 2) if parts[31] else None
+                change_pct = round(float(parts[32]), 2) if parts[32] else None
+                if change is None and price is not None and prev_close:
+                    change = round(price - prev_close, 2)
+                if change_pct is None and change is not None and prev_close:
+                    change_pct = round((change / prev_close) * 100.0, 2)
+                currency = "HKD" if norm.endswith(".HK") else "USD"
+                item = QuoteItem(
+                    ticker=norm,
+                    name=parts[1].strip() or norm,
+                    price=price,
+                    prev_close=prev_close,
+                    change=change,
+                    change_pct=change_pct,
+                    currency=currency,
+                )
+                _QUOTE_MEM_CACHE[norm] = (now, item.model_dump())
+                results[norm] = item
+            except (ValueError, IndexError):
+                continue
+    except Exception as exc:
+        logger.debug("Tencent batch quote fetch failed: %s", exc)
+    return results
+
+
 def _fetch_single_quote_sync(raw_ticker: str, force: bool = False) -> QuoteItem:
     from mcp_servers.market_data_mcp.calculators import normalize_ticker, safe_round
 
@@ -587,22 +678,6 @@ def _fetch_single_quote_sync(raw_ticker: str, force: bool = False) -> QuoteItem:
                 prev_close = safe_round(float(raw_prev), 3)
             if raw_ccy:
                 currency = str(raw_ccy).upper()
-
-        # Check extended hours (pre-market / post-market) for US equities when active
-        if "." not in norm:
-            try:
-                info = t.info or {}
-                mstate = str(info.get("marketState") or "").upper()
-                if mstate == "PRE" and info.get("preMarketPrice"):
-                    price = safe_round(float(info["preMarketPrice"]), 3)
-                    if info.get("regularMarketPrice"):
-                        prev_close = safe_round(float(info["regularMarketPrice"]), 3)
-                elif mstate == "POST" and info.get("postMarketPrice"):
-                    price = safe_round(float(info["postMarketPrice"]), 3)
-                    if info.get("regularMarketPrice"):
-                        prev_close = safe_round(float(info["regularMarketPrice"]), 3)
-            except Exception:
-                pass
 
         if price is None:
             hist = t.history(period="5d", interval="1d")
@@ -643,19 +718,34 @@ async def search_tickers(q: str = Query(..., min_length=1, max_length=64)) -> li
 
 @router.post("/quotes", response_model=dict[str, QuoteItem])
 async def batch_quotes(payload: QuotesRequest) -> dict[str, QuoteItem]:
-    """Fetch live prices & daily % changes for watchlist and paper portfolio tickers."""
-    unique_tickers = list(dict.fromkeys([t.strip().upper() for t in payload.tickers if t.strip()]))[:30]
+    """Fetch live prices & daily % changes using single-request Tencent batch quotes (Yahoo fallback)."""
+    from mcp_servers.market_data_mcp.calculators import normalize_ticker
+
+    unique_tickers = list(dict.fromkeys([normalize_ticker(t) for t in payload.tickers if t.strip()]))[:30]
     if not unique_tickers:
         return {}
-    items = await asyncio.gather(
-        *[
-            asyncio.to_thread(_fetch_single_quote_sync, t, True)
-            if payload.force
-            else asyncio.to_thread(_fetch_single_quote_sync, t)
-            for t in unique_tickers
-        ]
-    )
-    return {item.ticker: item for item in items}
+
+    now = time.time()
+    result: dict[str, QuoteItem] = {}
+    missing: list[str] = []
+
+    for norm in unique_tickers:
+        cached = _QUOTE_MEM_CACHE.get(norm)
+        if not payload.force and cached and (now - cached[0]) < _QUOTE_CACHE_TTL_SEC:
+            result[norm] = QuoteItem.model_validate(cached[1])
+        else:
+            missing.append(norm)
+
+    if missing:
+        tx_items = await asyncio.to_thread(_fetch_tencent_batch_quotes_sync, missing)
+        result.update(tx_items)
+        still_missing = [tk for tk in missing if tk not in result]
+        # Fallback sequentially to yfinance only for tickers unsupported by Tencent Finance
+        for tk in still_missing:
+            item = await asyncio.to_thread(_fetch_single_quote_sync, tk, payload.force)
+            result[item.ticker] = item
+
+    return result
 
 
 class RuntimeSettingsPayload(BaseModel):

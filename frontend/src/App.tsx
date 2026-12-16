@@ -55,6 +55,7 @@ import { ResearchChatbot } from "./components/ResearchChatbot";
 import { PortfolioDashboard } from "./components/PortfolioDashboard";
 import { AppTheme, SettingsModal } from "./components/SettingsModal";
 import { LoginGate } from "./components/LoginGate";
+import { AnalysisReportModal } from "./components/AnalysisReportModal";
 import {
   DEMO_CASH_HKD,
   DEMO_POSITIONS,
@@ -166,6 +167,8 @@ export default function App() {
   const [isRefreshingQuotes, setIsRefreshingQuotes] = useState(false);
 
   const [isStreaming, setIsStreaming] = useState(false);
+  const [aiReportModalOpen, setAiReportModalOpen] = useState(false);
+  const [freshAiTicker, setFreshAiTicker] = useState<string | null>(null);
   const [activeStep, setActiveStep] = useState(0);
   const [liveStatus, setLiveStatus] = useState("");
   const [streamLog, setStreamLog] = useState<StreamProgressItem[]>([]);
@@ -431,6 +434,7 @@ export default function App() {
             setActiveReport(report);
             setReportSource("live");
             setActiveStep(4);
+            setFreshAiTicker(report.ticker);
           },
           onError: (_code, message) => {
             setErrorMsg(message);
@@ -914,6 +918,12 @@ export default function App() {
                       })
                 }
                 onRunAiAnalysis={() => void runLiveAiAnalysis(activeReport.ticker)}
+                hasAiReport={!isSnapshotMode}
+                isFreshAiReport={freshAiTicker === activeReport.ticker}
+                onOpenAiReport={() => {
+                  setAiReportModalOpen(true);
+                  setFreshAiTicker(null);
+                }}
                 isLoading={isStreaming}
               />
 
@@ -1076,6 +1086,15 @@ export default function App() {
         activeReport={activeReport}
         portfolioSummary={portfolioSummary}
         passcode={passcode}
+      />
+
+      <AnalysisReportModal
+        open={aiReportModalOpen}
+        onClose={() => setAiReportModalOpen(false)}
+        report={activeReport}
+        lang={lang}
+        streamLog={streamLog}
+        isFresh={freshAiTicker !== null && activeReport?.ticker === freshAiTicker}
       />
     </div>
   );
