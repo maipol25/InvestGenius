@@ -14,9 +14,10 @@ class Settings(BaseSettings):
     # OpenRouter LLM
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
-    llm_primary_model: str = "nvidia/nemotron-3.5-super-vl:free"
+    llm_primary_model: str = "z-ai/glm-5.3:free"
     llm_fallback_models: str = (
-        "google/gemma-4-31b-it:free,nvidia/nemotron-3.5-lightning:free,z-ai/glm-5.3:free"
+        "nvidia/nemotron-3-ultra-550b-a55b:free,nvidia/nemotron-3.5-super-vl:free,"
+        "google/gemma-4-31b-it:free,nvidia/nemotron-3.5-lightning:free"
     )
     llm_max_concurrency: int = 2
     llm_timeout_seconds: int = 45
