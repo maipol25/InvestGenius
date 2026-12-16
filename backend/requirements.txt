@@ -1,0 +1,28 @@
+# Core Data & Schemas
+pydantic>=2.9.0
+pydantic-settings>=2.5.0
+
+# MCP Tool Layer
+mcp>=1.2.0
+
+# Zero-Key Market & News Data Sources
+yfinance>=0.2.50
+ddgs>=8.0.0
+pandas>=2.2.0
+numpy>=1.26.0
+
+# Multi-Agent Orchestration & Resilient LLM Client (Milestone 2)
+langgraph>=0.2.60
+openai>=1.60.0
+httpx>=0.27.0
+
+# Backend API, SSE Streaming & Async PostgreSQL (Milestone 3)
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+sqlalchemy[asyncio]>=2.0.36
+asyncpg>=0.30.0
+aiosqlite>=0.20.0
+
+# Testing
+pytest>=8.3.0
+pytest-asyncio>=0.24.0

@@ -1,0 +1,237 @@
+import React from "react";
+import { AlertTriangle, Award, Gauge, Loader2, Sparkles, Star } from "lucide-react";
+import { AnalysisReport, EquityFundamentals, Language, QuoteItem } from "../types/report";
+import { t } from "../i18n/translations";
+
+interface Props {
+  report: AnalysisReport;
+  liveQuote?: QuoteItem;
+  lang: Language;
+  isPreset: boolean;
+  isSnapshot: boolean;
+  isWatchlisted: boolean;
+  onToggleWatchlist: () => void;
+  onRunAiAnalysis: () => void;
+  isLoading: boolean;
+}
+
+export const ValuationThermometer: React.FC<Props> = ({
+  report,
+  liveQuote,
+  lang,
+  isPreset,
+  isSnapshot,
+  isWatchlisted,
+  onToggleWatchlist,
+  onRunAiAnalysis,
+  isLoading,
+}) => {
+  const { valuation_thermometer: th } = report;
+  const rawTemp = Math.max(0, Math.min(100, th.score));
+  // Invert heat temperature into intuitive Investment Score (higher = better entry)
+  const score = Math.max(0, Math.min(100, Number((100 - rawTemp).toFixed(1))));
+  const displayPrice = liveQuote?.price ?? report.current_price;
+  const dayChange = liveQuote?.change ?? null;
+  const dayPct = liveQuote?.change_pct ?? null;
+
+  const zoneMeta =
+    th.zone === "COOL"
+      ? {
+          colorText: "text-emerald-400",
+          bgSoft: "bg-emerald-950/40 border-emerald-500/30",
+          badgeBg: "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30",
+          badgeText: t(lang, "scoreBadgeBuy"),
+          label: t(lang, "zoneCool"),
+          Icon: Award,
+        }
+      : th.zone === "HOT"
+      ? {
+          colorText: "text-rose-400",
+          bgSoft: "bg-rose-950/40 border-rose-500/30",
+          badgeBg: "bg-rose-500/15 text-rose-300 ring-1 ring-rose-500/30",
+          badgeText: t(lang, "scoreBadgeCaution"),
+          label: t(lang, "zoneHot"),
+          Icon: AlertTriangle,
+        }
+      : {
+          colorText: "text-amber-400",
+          bgSoft: "bg-amber-950/35 border-amber-500/30",
+          badgeBg: "bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30",
+          badgeText: t(lang, "scoreBadgeNeutral"),
+          label: t(lang, "zoneFair"),
+          Icon: Gauge,
+        };
+
+  const ZoneIcon = zoneMeta.Icon;
+  const equityPeNote =
+    report.asset_type === "EQUITY" &&
+    (report.fundamentals as EquityFundamentals).trailing_pe_status !== "NORMAL"
+      ? (report.fundamentals as EquityFundamentals).trailing_pe_note
+      : null;
+
+  return (
+    <section className="vg-card p-6">
+      <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
+        {/* Left: Asset Identity + Live Price + On-Demand AI Trigger */}
+        <div className="flex-1 space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-2xl font-black tracking-tight text-white">
+              {report.ticker}
+            </span>
+            <span className="text-base font-medium text-slate-400">{report.name}</span>
+            <span
+              className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-bold ${
+                report.asset_type === "ETF"
+                  ? "bg-indigo-500/15 text-indigo-300 ring-1 ring-indigo-500/30"
+                  : "bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/30"
+              }`}
+            >
+              {report.asset_type}
+            </span>
+            <span
+              className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                isSnapshot
+                  ? "bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/30"
+                  : isPreset
+                  ? "bg-slate-800 text-slate-300 ring-1 ring-slate-700"
+                  : "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+              }`}
+            >
+              {isSnapshot
+                ? t(lang, "snapshotBadge")
+                : isPreset
+                ? t(lang, "presetBadge")
+                : t(lang, "liveBadge")}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="font-mono text-3xl font-extrabold tabular-nums text-white">
+              {displayPrice !== null
+                ? displayPrice.toLocaleString(undefined, {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })
+                : "N/A"}{" "}
+              <span className="text-sm font-semibold text-slate-400">{report.currency}</span>
+            </div>
+
+            {dayPct !== null && (
+              <span
+                className={`rounded-lg px-2.5 py-1 font-mono text-xs font-bold tabular-nums ${
+                  dayPct >= 0
+                    ? "bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30"
+                    : "bg-rose-500/15 text-rose-400 ring-1 ring-rose-500/30"
+                }`}
+              >
+                {dayChange !== null ? `${dayChange >= 0 ? "+" : ""}${dayChange.toFixed(2)} ` : ""}
+                ({dayPct >= 0 ? "+" : ""}
+                {dayPct.toFixed(2)}%)
+              </span>
+            )}
+
+            <button
+              type="button"
+              onClick={onToggleWatchlist}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                isWatchlisted
+                  ? "bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/40 hover:bg-amber-500/25"
+                  : "border border-slate-700 bg-slate-800/80 text-slate-200 hover:border-cyan-500/50 hover:text-cyan-300"
+              }`}
+            >
+              <Star
+                className={`h-3.5 w-3.5 ${isWatchlisted ? "fill-amber-400 text-amber-400" : ""}`}
+              />
+              {isWatchlisted ? t(lang, "inWatchlist") : t(lang, "addToWatchlist")}
+            </button>
+
+            <button
+              type="button"
+              onClick={onRunAiAnalysis}
+              disabled={isLoading}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-emerald-500 px-3.5 py-1.5 text-xs font-extrabold text-slate-950 shadow-[0_0_15px_rgba(6,182,212,0.3)] transition hover:brightness-110 disabled:opacity-50"
+            >
+              {isLoading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+              {isLoading
+                ? t(lang, "analyzingBtn")
+                : isSnapshot
+                ? t(lang, "runAiBtn")
+                : t(lang, "rerunLive")}
+            </button>
+          </div>
+
+          {report.verdict_summary ? (
+            <p className="max-w-3xl text-sm leading-relaxed text-slate-300">
+              {report.verdict_summary}
+            </p>
+          ) : (
+            <p className="max-w-3xl text-xs leading-relaxed text-cyan-200/80">
+              {t(lang, "snapshotCtaDesc")}
+            </p>
+          )}
+
+          {equityPeNote && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-950/35 px-3.5 py-2.5 text-xs text-amber-200">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              <div>
+                <span className="font-semibold">{t(lang, "peSafeguardLabel")}: </span>
+                {equityPeNote}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Right: Investment Score Gauge (0-100, higher = more attractive entry) */}
+        <div className={`w-full rounded-2xl border p-4 lg:w-80 ${zoneMeta.bgSoft}`}>
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="text-xs font-bold tracking-wide text-slate-200">
+                {t(lang, "thermometerTitle")}
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-400">
+                {t(lang, "thermometerSubtitle")}
+              </div>
+            </div>
+            <ZoneIcon className={`mt-0.5 h-4 w-4 shrink-0 ${zoneMeta.colorText}`} />
+          </div>
+
+          <div className="mt-2.5 flex items-baseline gap-2">
+            <span className={`font-mono text-4xl font-black tabular-nums ${zoneMeta.colorText}`}>
+              {score.toFixed(1)}
+            </span>
+            <span className="font-mono text-sm font-semibold text-slate-500">/ 100</span>
+            <span
+              className={`ml-auto rounded-md px-2 py-0.5 text-xs font-bold ${zoneMeta.badgeBg}`}
+            >
+              {zoneMeta.badgeText}
+            </span>
+          </div>
+
+          <div className="relative mt-3">
+            <div className="flex h-3 w-full overflow-hidden rounded-full bg-slate-800">
+              <div className="h-full w-[35%] bg-rose-500/85" />
+              <div className="h-full w-[30%] bg-amber-400/80" />
+              <div className="h-full w-[35%] bg-emerald-500/80" />
+            </div>
+            <div
+              className="absolute -top-1 h-5 w-1.5 -translate-x-1/2 rounded-full bg-white shadow-[0_0_10px_rgba(255,255,255,0.85)] ring-2 ring-slate-950 transition-all duration-500"
+              style={{ left: `${score}%` }}
+            />
+            <div className="mt-1.5 flex justify-between font-mono text-[10px] font-medium text-slate-400">
+              <span>{t(lang, "scoreScaleLow")}</span>
+              <span>35</span>
+              <span>65</span>
+              <span>{t(lang, "scoreScaleHigh")}</span>
+            </div>
+          </div>
+
+          <p className={`mt-2.5 text-xs font-medium ${zoneMeta.colorText}`}>{zoneMeta.label}</p>
+        </div>
+      </div>
+    </section>
+  );
+};

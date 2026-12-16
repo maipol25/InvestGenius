@@ -1,0 +1,194 @@
+{
+  "summary": {
+    "evaluated_at": "2026-12-16T07:38:07.769070Z",
+    "tickers_evaluated": 6,
+    "numerical_grounding": {
+      "baseline_matched": 9,
+      "baseline_checked": 35,
+      "baseline_accuracy_pct": 25.7,
+      "baseline_zero_hallucination_report_pct": 0.0,
+      "valueguard_matched": 112,
+      "valueguard_checked": 113,
+      "valueguard_accuracy_pct": 99.1,
+      "valueguard_zero_hallucination_report_pct": 83.3
+    },
+    "latency_ms": {
+      "parallel_p50": 28496.0,
+      "parallel_p95": 39325.2,
+      "sequential_p50": 28716.5,
+      "sequential_p95": 39622.0,
+      "avg_parallel_saved_ms": 260.5
+    },
+    "tokens_and_cost": {
+      "avg_prompt_tokens": 8541.2,
+      "avg_completion_tokens": 2308.8,
+      "avg_total_tokens": 10850.0,
+      "free_tier_cost_usd": 0.0,
+      "paid_flash_equiv_cost_usd": 0.00267
+    }
+  },
+  "records": [
+    {
+      "ticker": "AAPL",
+      "market": "US",
+      "asset_type": "EQUITY",
+      "thermometer_score": 62.8,
+      "baseline": {
+        "checked_numbers": 7,
+        "matched_numbers": 1,
+        "grounding_accuracy_pct": 14.3,
+        "zero_hallucination_pass": false,
+        "latency_ms": 2097,
+        "prompt_tokens": 277,
+        "completion_tokens": 223
+      },
+      "valueguard": {
+        "checked_numbers": 16,
+        "matched_numbers": 16,
+        "grounding_accuracy_pct": 100.0,
+        "zero_hallucination_pass": true,
+        "guardrail_retries": 0,
+        "parallel_latency_ms": 15492,
+        "sequential_latency_ms": 15776,
+        "overlap_saved_ms": 284,
+        "prompt_tokens": 4482,
+        "completion_tokens": 1172
+      }
+    },
+    {
+      "ticker": "0700.HK",
+      "market": "HK",
+      "asset_type": "EQUITY",
+      "thermometer_score": 18.4,
+      "baseline": {
+        "checked_numbers": 4,
+        "matched_numbers": 1,
+        "grounding_accuracy_pct": 25.0,
+        "zero_hallucination_pass": false,
+        "latency_ms": 1995,
+        "prompt_tokens": 281,
+        "completion_tokens": 200
+      },
+      "valueguard": {
+        "checked_numbers": 14,
+        "matched_numbers": 14,
+        "grounding_accuracy_pct": 100.0,
+        "zero_hallucination_pass": true,
+        "guardrail_retries": 0,
+        "parallel_latency_ms": 28436,
+        "sequential_latency_ms": 28678,
+        "overlap_saved_ms": 242,
+        "prompt_tokens": 10377,
+        "completion_tokens": 2348
+      }
+    },
+    {
+      "ticker": "VOO",
+      "market": "US",
+      "asset_type": "ETF",
+      "thermometer_score": 56.5,
+      "baseline": {
+        "checked_numbers": 5,
+        "matched_numbers": 2,
+        "grounding_accuracy_pct": 40.0,
+        "zero_hallucination_pass": false,
+        "latency_ms": 2431,
+        "prompt_tokens": 275,
+        "completion_tokens": 235
+      },
+      "valueguard": {
+        "checked_numbers": 22,
+        "matched_numbers": 21,
+        "grounding_accuracy_pct": 95.5,
+        "zero_hallucination_pass": false,
+        "guardrail_retries": 2,
+        "parallel_latency_ms": 40063,
+        "sequential_latency_ms": 40374,
+        "overlap_saved_ms": 311,
+        "prompt_tokens": 13957,
+        "completion_tokens": 4043
+      }
+    },
+    {
+      "ticker": "MSFT",
+      "market": "US",
+      "asset_type": "EQUITY",
+      "thermometer_score": 31.4,
+      "baseline": {
+        "checked_numbers": 7,
+        "matched_numbers": 2,
+        "grounding_accuracy_pct": 28.6,
+        "zero_hallucination_pass": false,
+        "latency_ms": 2810,
+        "prompt_tokens": 276,
+        "completion_tokens": 221
+      },
+      "valueguard": {
+        "checked_numbers": 22,
+        "matched_numbers": 22,
+        "grounding_accuracy_pct": 100.0,
+        "zero_hallucination_pass": true,
+        "guardrail_retries": 1,
+        "parallel_latency_ms": 28556,
+        "sequential_latency_ms": 28755,
+        "overlap_saved_ms": 199,
+        "prompt_tokens": 8980,
+        "completion_tokens": 2628
+      }
+    },
+    {
+      "ticker": "9988.HK",
+      "market": "HK",
+      "asset_type": "EQUITY",
+      "thermometer_score": 24.8,
+      "baseline": {
+        "checked_numbers": 7,
+        "matched_numbers": 1,
+        "grounding_accuracy_pct": 14.3,
+        "zero_hallucination_pass": false,
+        "latency_ms": 2269,
+        "prompt_tokens": 281,
+        "completion_tokens": 240
+      },
+      "valueguard": {
+        "checked_numbers": 21,
+        "matched_numbers": 21,
+        "grounding_accuracy_pct": 100.0,
+        "zero_hallucination_pass": true,
+        "guardrail_retries": 0,
+        "parallel_latency_ms": 20595,
+        "sequential_latency_ms": 20868,
+        "overlap_saved_ms": 273,
+        "prompt_tokens": 4725,
+        "completion_tokens": 1234
+      }
+    },
+    {
+      "ticker": "QQQM",
+      "market": "US",
+      "asset_type": "ETF",
+      "thermometer_score": 46.3,
+      "baseline": {
+        "checked_numbers": 5,
+        "matched_numbers": 2,
+        "grounding_accuracy_pct": 40.0,
+        "zero_hallucination_pass": false,
+        "latency_ms": 2922,
+        "prompt_tokens": 277,
+        "completion_tokens": 186
+      },
+      "valueguard": {
+        "checked_numbers": 18,
+        "matched_numbers": 18,
+        "grounding_accuracy_pct": 100.0,
+        "zero_hallucination_pass": true,
+        "guardrail_retries": 1,
+        "parallel_latency_ms": 37112,
+        "sequential_latency_ms": 37366,
+        "overlap_saved_ms": 254,
+        "prompt_tokens": 8726,
+        "completion_tokens": 2428
+      }
+    }
+  ]
+}

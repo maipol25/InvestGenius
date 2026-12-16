@@ -1,0 +1,77 @@
+[
+  {
+    "strategy_id": "steady_compounder",
+    "name": {
+      "en": "Steady Long-Term Compounder",
+      "zh": "稳健长期复利策略"
+    },
+    "description": {
+      "en": "Balances quality profitability, real cash flow, and reasonable entry price.",
+      "zh": "兼顾高赚钱效率、真实自由现金流与防追高估值安全边际。"
+    },
+    "quant_rules": {
+      "max_valuation_temp": 65,
+      "min_roe_pct": 15.0,
+      "require_positive_fcf": true,
+      "min_revenue_growth_pct": 5.0,
+      "max_debt_to_equity": 1.5,
+      "max_fair_pe": 28.0
+    },
+    "qualitative_checks": [
+      "Regulatory penalties, antitrust investigations, or major lawsuits in the last 90 days",
+      "Management revenue/EPS guidance cuts or unexpected earnings misses",
+      "Major insider/shareholder sell-offs or intensifying price-war competition"
+    ],
+    "custom_focus": ""
+  },
+  {
+    "strategy_id": "growth_tech",
+    "name": {
+      "en": "High-Growth Tech & AI Leaders",
+      "zh": "高成长科技龙头策略"
+    },
+    "description": {
+      "en": "Tolerates higher valuation multiples in exchange for strong revenue expansion and moat leadership.",
+      "zh": "容忍更高估值倍数，重点考察营收高增速、现金流造血与护城河壁垒。"
+    },
+    "quant_rules": {
+      "max_valuation_temp": 75,
+      "min_roe_pct": 12.0,
+      "require_positive_fcf": true,
+      "min_revenue_growth_pct": 15.0,
+      "max_debt_to_equity": 1.2,
+      "max_fair_pe": 42.0
+    },
+    "qualitative_checks": [
+      "Product launch delays, supply-chain bottlenecks, or export control restrictions",
+      "AI/cloud capex ROI doubts or hyperscaler customer concentration risks",
+      "Management revenue/EPS guidance cuts or margin compression"
+    ],
+    "custom_focus": ""
+  },
+  {
+    "strategy_id": "dividend_defensive",
+    "name": {
+      "en": "Defensive Dividend & Value",
+      "zh": "防御红利与深度价值策略"
+    },
+    "description": {
+      "en": "Prioritizes low valuation temperature, fortress balance sheet, and steady cash returns.",
+      "zh": "严控估值温度与负债率，优先选择低追高风险、稳健分红的防御型标的。"
+    },
+    "quant_rules": {
+      "max_valuation_temp": 55,
+      "min_roe_pct": 10.0,
+      "require_positive_fcf": true,
+      "min_revenue_growth_pct": 0.0,
+      "max_debt_to_equity": 1.0,
+      "max_fair_pe": 20.0
+    },
+    "qualitative_checks": [
+      "Dividend cut risks or payout ratio sustainability concerns",
+      "Debt refinancing pressure or credit rating downgrades",
+      "Structural industry decline or regulatory rate caps"
+    ],
+    "custom_focus": ""
+  }
+]

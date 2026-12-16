@@ -1,0 +1,148 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root,
+[data-theme="blue"] {
+  --ig-bg: #0b1528;
+  --ig-bg-grad-1: rgba(37, 99, 235, 0.18);
+  --ig-bg-grad-2: rgba(14, 165, 233, 0.10);
+  --ig-header: rgba(11, 21, 40, 0.90);
+  --ig-card: rgba(17, 31, 56, 0.82);
+  --ig-card-inner: rgba(12, 23, 44, 0.72);
+  --ig-border: rgba(56, 86, 134, 0.42);
+  --ig-text-main: #f1f5f9;
+  --ig-text-muted: #94a3b8;
+  --ig-input-bg: rgba(10, 19, 36, 0.85);
+}
+
+[data-theme="light"] {
+  --ig-bg: #f3f6fb;
+  --ig-bg-grad-1: rgba(59, 130, 246, 0.08);
+  --ig-bg-grad-2: rgba(16, 185, 129, 0.05);
+  --ig-header: rgba(255, 255, 255, 0.92);
+  --ig-card: rgba(255, 255, 255, 0.96);
+  --ig-card-inner: #f8fafc;
+  --ig-border: #e2e8f0;
+  --ig-text-main: #0f172a;
+  --ig-text-muted: #64748b;
+  --ig-input-bg: #ffffff;
+}
+
+@layer base {
+  body {
+    background-color: var(--ig-bg);
+    background-image:
+      radial-gradient(ellipse 85% 45% at 50% -15%, var(--ig-bg-grad-1), transparent),
+      radial-gradient(ellipse 50% 35% at 92% 8%, var(--ig-bg-grad-2), transparent);
+    color: var(--ig-text-main);
+    transition: background-color 0.25s ease, color 0.2s ease;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(100, 116, 139, 0.35);
+    border-radius: 9999px;
+  }
+}
+
+.vg-card {
+  border-radius: 1rem;
+  border: 1px solid var(--ig-border);
+  background: var(--ig-card);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 8px 28px -12px rgba(2, 6, 23, 0.32);
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+/* Harmonized Light Mode surface & text refinements */
+[data-theme="light"] .vg-card {
+  box-shadow: 0 4px 20px -6px rgba(15, 23, 42, 0.07);
+}
+[data-theme="light"] .text-white {
+  color: #0f172a !important;
+}
+[data-theme="light"] .text-slate-100,
+[data-theme="light"] .text-slate-200 {
+  color: #1e293b !important;
+}
+[data-theme="light"] .text-slate-300 {
+  color: #334155 !important;
+}
+[data-theme="light"] .text-slate-400 {
+  color: #64748b !important;
+}
+[data-theme="light"] .bg-slate-950,
+[data-theme="light"] .bg-slate-950\/95,
+[data-theme="light"] .bg-slate-950\/90,
+[data-theme="light"] .bg-slate-950\/75,
+[data-theme="light"] .bg-slate-950\/70,
+[data-theme="light"] .bg-slate-950\/60,
+[data-theme="light"] .bg-slate-950\/50,
+[data-theme="light"] .bg-slate-950\/40,
+[data-theme="light"] .bg-slate-900,
+[data-theme="light"] .bg-slate-900\/95,
+[data-theme="light"] .bg-slate-900\/90,
+[data-theme="light"] .bg-slate-900\/80,
+[data-theme="light"] .bg-slate-900\/75,
+[data-theme="light"] .bg-slate-900\/70,
+[data-theme="light"] .bg-slate-900\/60,
+[data-theme="light"] .bg-\[\#070d1b\],
+[data-theme="light"] .bg-\[\#070d1b\]\/90 {
+  background-color: #ffffff !important;
+}
+[data-theme="light"] .bg-slate-800,
+[data-theme="light"] .bg-slate-800\/90,
+[data-theme="light"] .bg-slate-800\/80 {
+  background-color: #f1f5f9 !important;
+}
+[data-theme="light"] .border-slate-800,
+[data-theme="light"] .border-slate-800\/90,
+[data-theme="light"] .border-slate-800\/80,
+[data-theme="light"] .border-slate-800\/70,
+[data-theme="light"] .border-slate-700,
+[data-theme="light"] .border-slate-700\/80 {
+  border-color: #e2e8f0 !important;
+}
+[data-theme="light"] .bg-emerald-950\/40,
+[data-theme="light"] .bg-emerald-950\/20 {
+  background-color: #ecfdf5 !important;
+}
+[data-theme="light"] .bg-amber-950\/35,
+[data-theme="light"] .bg-amber-950\/40 {
+  background-color: #fffbeb !important;
+}
+[data-theme="light"] .bg-rose-950\/40,
+[data-theme="light"] .bg-rose-950\/20 {
+  background-color: #fff1f2 !important;
+}
+[data-theme="light"] .bg-cyan-950\/30,
+[data-theme="light"] .bg-cyan-950\/40 {
+  background-color: #eff6ff !important;
+}
+[data-theme="light"] .text-cyan-200,
+[data-theme="light"] .text-cyan-300,
+[data-theme="light"] .text-cyan-400,
+[data-theme="light"] .text-sky-300 {
+  color: #0284c7 !important;
+}
+[data-theme="light"] .text-emerald-300,
+[data-theme="light"] .text-emerald-400 {
+  color: #059669 !important;
+}
+[data-theme="light"] .text-amber-200,
+[data-theme="light"] .text-amber-300,
+[data-theme="light"] .text-amber-400 {
+  color: #b45309 !important;
+}
+[data-theme="light"] .text-rose-200,
+[data-theme="light"] .text-rose-300,
+[data-theme="light"] .text-rose-400 {
+  color: #e11d48 !important;
+}

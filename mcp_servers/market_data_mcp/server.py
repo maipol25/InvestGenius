@@ -1,0 +1,498 @@
+from __future__ import annotations
+
+import logging
+import sys
+from pathlib import Path
+from typing import Any
+
+# Ensure backend/ is importable when running this MCP server standalone
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_BACKEND_DIR = _REPO_ROOT / "backend"
+if str(_BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_DIR))
+
+import pandas as pd
+import yfinance as yf
+
+try:
+    from mcp.server.mcpserver import MCPServer as FastMCP
+except ImportError:  # pragma: no cover - fallback for mcp v1.x
+    from mcp.server.fastmcp import FastMCP  # type: ignore[no-redef]
+
+from app.schemas.market import (
+    AssetProfile,
+    AssetType,
+    EquityFundamentals,
+    EtfFundamentals,
+    PricePoint,
+    TopHolding,
+)
+from mcp_servers.market_data_mcp.calculators import (
+    classify_trailing_pe,
+    compute_cagr_and_max_drawdown,
+    compute_equity_thermometer,
+    compute_etf_thermometer,
+    normalize_ticker,
+    safe_round,
+)
+from mcp_servers.market_data_mcp.fx_normalizer import (
+    build_currency_audit,
+    canonical_currency,
+    convert_to_trading_currency,
+)
+
+logger = logging.getLogger(__name__)
+mcp = FastMCP("market-data-mcp")
+
+
+def _to_float(val: Any) -> float | None:
+    if val is None:
+        return None
+    try:
+        f = float(val)
+        if pd.isna(f):
+            return None
+        return f
+    except (TypeError, ValueError):
+        return None
+
+
+def _detect_asset_type(info: dict[str, Any]) -> AssetType:
+    quote_type = str(info.get("quoteType") or "").upper()
+    if quote_type in {"ETF", "MUTUALFUND", "INDEX"}:
+        return "ETF"
+    return "EQUITY"
+
+
+def _extract_dividend_yield_pct(info: dict[str, Any], current_price: float | None) -> float | None:
+    div_rate = _to_float(info.get("dividendRate"))
+    if div_rate is not None and div_rate >= 0 and current_price is not None and current_price > 0:
+        return safe_round((div_rate / current_price) * 100.0, 2)
+
+    trailing_yield = _to_float(info.get("trailingAnnualDividendYield"))
+    if trailing_yield is not None and trailing_yield >= 0:
+        # trailingAnnualDividendYield is always a decimal ratio in yfinance (e.g. 0.0125 -> 1.25%)
+        return safe_round(trailing_yield * 100.0, 2)
+
+    raw_yield = _to_float(info.get("dividendYield"))
+    if raw_yield is not None and raw_yield >= 0:
+        # yfinance >=0.2.50 often returns dividendYield already as a percentage (e.g., 1.25)
+        pct = raw_yield if raw_yield > 0.25 else raw_yield * 100.0
+        return safe_round(pct, 2)
+
+    # ETF fallback field
+    etf_yield = _to_float(info.get("yield"))
+    if etf_yield is not None and etf_yield >= 0:
+        pct = etf_yield * 100.0 if etf_yield <= 0.25 else etf_yield
+        return safe_round(pct, 2)
+
+    return None
+
+
+def _extract_expense_ratio_pct(info: dict[str, Any]) -> float | None:
+    net_er = _to_float(info.get("netExpenseRatio"))
+    if net_er is not None and net_er >= 0:
+        # yfinance netExpenseRatio is already in percent (e.g. 0.03 for VOO = 0.03%)
+        return safe_round(net_er, 3)
+
+    for key in ("annualReportExpenseRatio", "expenseRatio"):
+        val = _to_float(info.get(key))
+        if val is not None and val >= 0:
+            # Usually decimal (0.0003 -> 0.03%)
+            pct = val * 100.0 if val < 0.05 else val
+            return safe_round(pct, 3)
+
+    return None
+
+
+def _extract_price_stats(hist: pd.DataFrame) -> dict[str, float | None]:
+    if hist is None or hist.empty or "Close" not in hist.columns:
+        return {
+            "last_close": None,
+            "high_3y": None,
+            "low_3y": None,
+            "ma_200d": None,
+            "years_span": None,
+        }
+
+    closes = hist["Close"].dropna()
+    if closes.empty:
+        return {
+            "last_close": None,
+            "high_3y": None,
+            "low_3y": None,
+            "ma_200d": None,
+            "years_span": None,
+        }
+
+    last_close = float(closes.iloc[-1])
+    high_3y = float(closes.max())
+    low_3y = float(closes.min())
+    ma_200d = float(closes.tail(200).mean()) if len(closes) >= 20 else None
+
+    days_span = (closes.index[-1] - closes.index[0]).days
+    years_span = max(days_span / 365.25, 0.1) if days_span > 0 else None
+
+    return {
+        "last_close": last_close,
+        "high_3y": high_3y,
+        "low_3y": low_3y,
+        "ma_200d": ma_200d,
+        "years_span": years_span,
+    }
+
+
+def _extract_fcf_fallback(ticker_obj: yf.Ticker, info: dict[str, Any]) -> float | None:
+    fcf = _to_float(info.get("freeCashflow"))
+    if fcf is not None:
+        return fcf
+
+    try:
+        cf = ticker_obj.cashflow
+        if cf is not None and not cf.empty:
+            for label in ("Free Cash Flow", "FreeCashFlow"):
+                if label in cf.index:
+                    series = cf.loc[label].dropna()
+                    if not series.empty:
+                        return _to_float(series.iloc[0])
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("Cashflow statement fallback failed: %s", exc)
+    return None
+
+
+def fetch_asset_profile(ticker: str) -> AssetProfile:
+    norm = normalize_ticker(ticker)
+    t = yf.Ticker(norm)
+    info = t.info or {}
+
+    asset_type = _detect_asset_type(info)
+    name = info.get("shortName") or info.get("longName") or norm
+    trading_ccy = canonical_currency(info.get("currency"), default="USD")
+    fin_ccy = (
+        canonical_currency(info.get("financialCurrency"), default=trading_ccy)
+        if asset_type == "EQUITY"
+        else None
+    )
+
+    summary_note = None
+    if asset_type == "ETF":
+        summary_note = (
+            "Detected ETF asset. Routed to ETF evaluation mode "
+            "(3Y price position, expense ratio, CAGR/drawdown, holdings concentration)."
+        )
+
+    return AssetProfile(
+        ticker=ticker,
+        normalized_ticker=norm,
+        name=name,
+        asset_type=asset_type,
+        exchange=info.get("exchange"),
+        sector=info.get("sector"),
+        industry=info.get("industry"),
+        currency=trading_ccy,
+        financial_currency=fin_ccy,
+        summary_note=summary_note,
+    )
+
+
+def fetch_equity_fundamentals(ticker: str, max_fair_pe: float = 28.0) -> EquityFundamentals:
+    norm = normalize_ticker(ticker)
+    t = yf.Ticker(norm)
+    info = t.info or {}
+    hist = t.history(period="3y", interval="1d")
+    stats = _extract_price_stats(hist)
+    missing: dict[str, str] = {}
+
+    name = info.get("shortName") or info.get("longName") or norm
+    current_price = _to_float(info.get("currentPrice")) or _to_float(info.get("regularMarketPrice")) or stats["last_close"]
+    current_price = safe_round(current_price, 2)
+    if current_price is None:
+        missing["current_price"] = "Current market price unavailable from yfinance."
+
+    high_3y = safe_round(stats["high_3y"], 2)
+    low_3y = safe_round(stats["low_3y"], 2)
+    ma_200d = safe_round(stats["ma_200d"], 2)
+
+    price_pos_3y = None
+    if current_price is not None and high_3y is not None and low_3y is not None and high_3y > low_3y:
+        price_pos_3y = safe_round((current_price - low_3y) / (high_3y - low_3y) * 100.0, 1)
+
+    dist_200d = None
+    if current_price is not None and ma_200d is not None and ma_200d > 0:
+        dist_200d = safe_round((current_price - ma_200d) / ma_200d * 100.0, 2)
+
+    # Currency audit & normalization (e.g., 0700.HK trades in HKD, reports in CNY)
+    currency_audit = build_currency_audit(
+        trading_currency=info.get("currency"),
+        reporting_currency=info.get("financialCurrency"),
+    )
+
+    market_cap = _to_float(info.get("marketCap"))
+    raw_fcf = _extract_fcf_fallback(t, info)
+    raw_cash = _to_float(info.get("totalCash"))
+    raw_debt = _to_float(info.get("totalDebt"))
+
+    converted_fcf = convert_to_trading_currency(raw_fcf, currency_audit)
+    converted_cash = convert_to_trading_currency(raw_cash, currency_audit)
+    converted_debt = convert_to_trading_currency(raw_debt, currency_audit)
+
+    fcf_yield_pct = None
+    if converted_fcf is not None and market_cap is not None and market_cap > 0:
+        fcf_yield_pct = safe_round((converted_fcf / market_cap) * 100.0, 2)
+    else:
+        missing["fcf_yield_pct"] = "Free cash flow or market cap unavailable."
+
+    cash_to_debt = None
+    if converted_cash is not None and converted_debt is not None and converted_debt > 0:
+        cash_to_debt = safe_round(converted_cash / converted_debt, 2)
+    elif converted_cash is not None and (converted_debt is None or converted_debt == 0):
+        missing["cash_to_debt"] = "Total debt is zero or unavailable."
+
+    # Valuation multiples + Negative/Distorted Trailing PE safeguard
+    trailing_pe = safe_round(_to_float(info.get("trailingPE")), 2)
+    forward_pe = safe_round(_to_float(info.get("forwardPE")), 2)
+    price_to_sales = safe_round(_to_float(info.get("priceToSalesTrailing12Months")), 2)
+    trailing_pe_status, trailing_pe_note = classify_trailing_pe(trailing_pe, forward_pe)
+    if trailing_pe is None:
+        missing["trailing_pe"] = trailing_pe_note or "Trailing PE unavailable."
+
+    # Profitability, Growth & Leverage
+    raw_roe = _to_float(info.get("returnOnEquity"))
+    roe_pct = safe_round(raw_roe * 100.0, 2) if raw_roe is not None else None
+    if roe_pct is None:
+        missing["roe_pct"] = "Return on Equity (ROE) unavailable in yfinance."
+
+    raw_rev_g = _to_float(info.get("revenueGrowth"))
+    rev_growth_pct = safe_round(raw_rev_g * 100.0, 2) if raw_rev_g is not None else None
+    if rev_growth_pct is None:
+        missing["revenue_growth_yoy_pct"] = "YoY revenue growth unavailable."
+
+    raw_ni_g = _to_float(info.get("earningsGrowth"))
+    ni_growth_pct = safe_round(raw_ni_g * 100.0, 2) if raw_ni_g is not None else None
+    if ni_growth_pct is None:
+        missing["net_income_growth_yoy_pct"] = "YoY net income growth unavailable."
+
+    # yfinance reports debtToEquity as a percentage (e.g., 150.0 = 1.50x)
+    raw_dte = _to_float(info.get("debtToEquity"))
+    debt_to_equity = safe_round(raw_dte / 100.0, 2) if raw_dte is not None else None
+    if debt_to_equity is None:
+        missing["debt_to_equity"] = "Debt-to-Equity ratio unavailable."
+
+    dividend_yield_pct = _extract_dividend_yield_pct(info, current_price)
+
+    analyst_target = safe_round(_to_float(info.get("targetMeanPrice")), 2)
+    analyst_upside = None
+    if analyst_target is not None and current_price is not None and current_price > 0:
+        analyst_upside = safe_round((analyst_target - current_price) / current_price * 100.0, 2)
+    else:
+        missing["analyst_target_mean"] = "Analyst consensus target price unavailable."
+
+    thermometer = compute_equity_thermometer(
+        current_price=current_price,
+        low_3y=low_3y,
+        high_3y=high_3y,
+        forward_pe=forward_pe,
+        trailing_pe=trailing_pe,
+        trailing_pe_status=trailing_pe_status,
+        analyst_target_mean=analyst_target,
+        fcf_yield_pct=fcf_yield_pct,
+        dividend_yield_pct=dividend_yield_pct,
+        max_fair_pe=max_fair_pe,
+    )
+
+    return EquityFundamentals(
+        ticker=norm,
+        name=name,
+        current_price=current_price,
+        currency=currency_audit.trading_currency,
+        market_cap=safe_round(market_cap, 2),
+        high_3y=high_3y,
+        low_3y=low_3y,
+        price_position_3y_pct=price_pos_3y,
+        ma_200d=ma_200d,
+        distance_from_200d_ma_pct=dist_200d,
+        trailing_pe=trailing_pe,
+        trailing_pe_status=trailing_pe_status,
+        trailing_pe_note=trailing_pe_note,
+        forward_pe=forward_pe,
+        price_to_sales=price_to_sales,
+        roe_pct=roe_pct,
+        free_cash_flow=converted_fcf,
+        fcf_yield_pct=fcf_yield_pct,
+        revenue_growth_yoy_pct=rev_growth_pct,
+        net_income_growth_yoy_pct=ni_growth_pct,
+        debt_to_equity=debt_to_equity,
+        total_cash=converted_cash,
+        total_debt=converted_debt,
+        cash_to_debt=cash_to_debt,
+        dividend_yield_pct=dividend_yield_pct,
+        analyst_target_mean=analyst_target,
+        analyst_upside_pct=analyst_upside,
+        currency_audit=currency_audit,
+        valuation_thermometer=thermometer,
+        missing_fields=missing,
+    )
+
+
+def fetch_etf_fundamentals(ticker: str) -> EtfFundamentals:
+    norm = normalize_ticker(ticker)
+    t = yf.Ticker(norm)
+    info = t.info or {}
+    hist = t.history(period="3y", interval="1d")
+    stats = _extract_price_stats(hist)
+    missing: dict[str, str] = {}
+
+    name = info.get("shortName") or info.get("longName") or norm
+    currency = canonical_currency(info.get("currency"), default="USD")
+    current_price = (
+        _to_float(info.get("regularMarketPrice"))
+        or _to_float(info.get("navPrice"))
+        or stats["last_close"]
+    )
+    current_price = safe_round(current_price, 2)
+    if current_price is None:
+        missing["current_price"] = "Current ETF price unavailable from yfinance."
+
+    high_3y = safe_round(stats["high_3y"], 2)
+    low_3y = safe_round(stats["low_3y"], 2)
+    ma_200d = safe_round(stats["ma_200d"], 2)
+
+    price_pos_3y = None
+    if current_price is not None and high_3y is not None and low_3y is not None and high_3y > low_3y:
+        price_pos_3y = safe_round((current_price - low_3y) / (high_3y - low_3y) * 100.0, 1)
+
+    dist_200d = None
+    if current_price is not None and ma_200d is not None and ma_200d > 0:
+        dist_200d = safe_round((current_price - ma_200d) / ma_200d * 100.0, 2)
+
+    drawdown_from_high = None
+    if current_price is not None and high_3y is not None and high_3y > 0:
+        drawdown_from_high = safe_round(max(0.0, (high_3y - current_price) / high_3y * 100.0), 2)
+
+    expense_ratio_pct = _extract_expense_ratio_pct(info)
+    if expense_ratio_pct is None:
+        missing["expense_ratio_pct"] = "ETF expense ratio unavailable in yfinance."
+
+    dividend_yield_pct = _extract_dividend_yield_pct(info, current_price)
+    if dividend_yield_pct is None:
+        missing["dividend_yield_pct"] = "ETF dividend yield unavailable."
+
+    cagr_3y = None
+    max_dd_3y = None
+    if hist is not None and not hist.empty and "Close" in hist.columns and stats["years_span"]:
+        closes = [float(x) for x in hist["Close"].dropna().tolist()]
+        cagr_3y, max_dd_3y = compute_cagr_and_max_drawdown(closes, stats["years_span"])
+    else:
+        missing["cagr_3y_pct"] = "Insufficient 3Y price history for CAGR/Max Drawdown."
+
+    # Top holdings via yfinance funds_data (best-effort)
+    top_holdings: list[TopHolding] = []
+    top_10_weight_pct: float | None = None
+    concentration_note: str | None = None
+    try:
+        funds_data = t.funds_data
+        holdings_df = funds_data.top_holdings if funds_data is not None else None
+        if holdings_df is not None and not holdings_df.empty:
+            total_w = 0.0
+            for idx, row in holdings_df.head(10).iterrows():
+                symbol = str(idx)
+                h_name = str(row.get("Name") or symbol)
+                raw_w = _to_float(row.get("Holding Percent"))
+                w_pct = safe_round(raw_w * 100.0, 2) if raw_w is not None else None
+                if w_pct is not None:
+                    total_w += w_pct
+                top_holdings.append(TopHolding(symbol=symbol, name=h_name, weight_pct=w_pct))
+            if total_w > 0:
+                top_10_weight_pct = round(total_w, 2)
+                if top_10_weight_pct >= 50.0:
+                    concentration_note = f"High top-10 concentration ({top_10_weight_pct:.1f}%)."
+                elif top_10_weight_pct >= 30.0:
+                    concentration_note = f"Moderate top-10 concentration ({top_10_weight_pct:.1f}%)."
+                else:
+                    concentration_note = f"Well-diversified top-10 weight ({top_10_weight_pct:.1f}%)."
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("ETF top holdings lookup unavailable for %s: %s", norm, exc)
+        missing["top_holdings"] = "Top holdings breakdown unavailable from yfinance."
+
+    thermometer = compute_etf_thermometer(
+        current_price=current_price,
+        low_3y=low_3y,
+        high_3y=high_3y,
+        ma_200d=ma_200d,
+    )
+
+    return EtfFundamentals(
+        ticker=norm,
+        name=name,
+        current_price=current_price,
+        currency=currency,
+        high_3y=high_3y,
+        low_3y=low_3y,
+        price_position_3y_pct=price_pos_3y,
+        ma_200d=ma_200d,
+        distance_from_200d_ma_pct=dist_200d,
+        drawdown_from_3y_high_pct=drawdown_from_high,
+        expense_ratio_pct=expense_ratio_pct,
+        dividend_yield_pct=dividend_yield_pct,
+        cagr_3y_pct=cagr_3y,
+        max_drawdown_3y_pct=max_dd_3y,
+        top_holdings=top_holdings,
+        top_10_weight_pct=top_10_weight_pct,
+        concentration_note=concentration_note,
+        valuation_thermometer=thermometer,
+        missing_fields=missing,
+    )
+
+
+def fetch_price_history(ticker: str, period: str = "3y") -> list[PricePoint]:
+    norm = normalize_ticker(ticker)
+    t = yf.Ticker(norm)
+    hist = t.history(period=period, interval="1d")
+    if hist is None or hist.empty or "Close" not in hist.columns:
+        return []
+
+    df = hist[["Close"]].dropna().copy()
+    df["MA200"] = df["Close"].rolling(window=200, min_periods=20).mean()
+
+    # Downsample to weekly Friday close for lightweight Recharts payload
+    weekly = df.resample("W-FRI").last().dropna(subset=["Close"])
+    points: list[PricePoint] = []
+    for ts, row in weekly.iterrows():
+        close_val = safe_round(float(row["Close"]), 2)
+        ma_val = safe_round(float(row["MA200"]), 2) if pd.notna(row["MA200"]) else None
+        if close_val is not None:
+            points.append(PricePoint(date=ts.strftime("%Y-%m-%d"), close=close_val, ma_200d=ma_val))
+    return points
+
+
+# ==============================================================================
+# MCP Tool Wrappers
+# ==============================================================================
+
+
+@mcp.tool()
+def get_asset_profile(ticker: str) -> dict[str, Any]:
+    """Normalize ticker, detect EQUITY vs ETF, and return asset metadata & currency info."""
+    return fetch_asset_profile(ticker).model_dump()
+
+
+@mcp.tool()
+def get_equity_fundamentals(ticker: str, max_fair_pe: float = 28.0) -> dict[str, Any]:
+    """Fetch corporate equity fundamentals with FX normalization and deterministic Valuation Thermometer."""
+    return fetch_equity_fundamentals(ticker, max_fair_pe=max_fair_pe).model_dump()
+
+
+@mcp.tool()
+def get_etf_fundamentals(ticker: str) -> dict[str, Any]:
+    """Fetch ETF-specific fundamentals (expense ratio, 3Y CAGR, max drawdown, top holdings, Thermometer)."""
+    return fetch_etf_fundamentals(ticker).model_dump()
+
+
+@mcp.tool()
+def get_price_history(ticker: str, period: str = "3y") -> list[dict[str, Any]]:
+    """Return downsampled weekly price points and 200-day moving average for charting."""
+    return [pt.model_dump() for pt in fetch_price_history(ticker, period=period)]
+
+
+if __name__ == "__main__":
+    mcp.run()

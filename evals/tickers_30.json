@@ -1,0 +1,38 @@
+{
+  "version": "1.0",
+  "description": "30-ticker benchmark suite for ValueGuard evaluation (15 US Equities, 10 HK Equities, 5 US ETFs).",
+  "tickers": [
+    { "ticker": "AAPL", "market": "US", "asset_type": "EQUITY", "note": "US mega-cap compounder" },
+    { "ticker": "MSFT", "market": "US", "asset_type": "EQUITY", "note": "US cloud & enterprise software" },
+    { "ticker": "NVDA", "market": "US", "asset_type": "EQUITY", "note": "US high-growth AI semiconductor" },
+    { "ticker": "GOOGL", "market": "US", "asset_type": "EQUITY", "note": "US digital ads & cloud" },
+    { "ticker": "AMZN", "market": "US", "asset_type": "EQUITY", "note": "US ecommerce & AWS" },
+    { "ticker": "META", "market": "US", "asset_type": "EQUITY", "note": "US social & AI capex" },
+    { "ticker": "TTWO", "market": "US", "asset_type": "EQUITY", "note": "Negative/distorted trailing PE R&D cycle" },
+    { "ticker": "TSLA", "market": "US", "asset_type": "EQUITY", "note": "High-volatility EV & robotics" },
+    { "ticker": "COST", "market": "US", "asset_type": "EQUITY", "note": "Premium retail multiple" },
+    { "ticker": "JNJ", "market": "US", "asset_type": "EQUITY", "note": "Defensive healthcare dividend" },
+    { "ticker": "PG", "market": "US", "asset_type": "EQUITY", "note": "Consumer staples compounder" },
+    { "ticker": "KO", "market": "US", "asset_type": "EQUITY", "note": "Classic dividend defensive" },
+    { "ticker": "V", "market": "US", "asset_type": "EQUITY", "note": "High-margin payments moat" },
+    { "ticker": "BRK-B", "market": "US", "asset_type": "EQUITY", "note": "Diversified value conglomerate" },
+    { "ticker": "AMD", "market": "US", "asset_type": "EQUITY", "note": "Cyclical semiconductor growth" },
+
+    { "ticker": "0700.HK", "market": "HK", "asset_type": "EQUITY", "note": "Tencent (HKD trading / CNY reporting FX)" },
+    { "ticker": "9988.HK", "market": "HK", "asset_type": "EQUITY", "note": "Alibaba (HKD / CNY FX)" },
+    { "ticker": "3690.HK", "market": "HK", "asset_type": "EQUITY", "note": "Meituan (HKD / CNY FX)" },
+    { "ticker": "1810.HK", "market": "HK", "asset_type": "EQUITY", "note": "Xiaomi (HKD / CNY FX)" },
+    { "ticker": "1211.HK", "market": "HK", "asset_type": "EQUITY", "note": "BYD (HKD / CNY FX)" },
+    { "ticker": "9618.HK", "market": "HK", "asset_type": "EQUITY", "note": "JD.com (HKD / CNY FX)" },
+    { "ticker": "9999.HK", "market": "HK", "asset_type": "EQUITY", "note": "NetEase (HKD / CNY FX)" },
+    { "ticker": "0941.HK", "market": "HK", "asset_type": "EQUITY", "note": "China Mobile (HKD / CNY dividend)" },
+    { "ticker": "1299.HK", "market": "HK", "asset_type": "EQUITY", "note": "AIA Group (HKD / USD FX)" },
+    { "ticker": "0005.HK", "market": "HK", "asset_type": "EQUITY", "note": "HSBC Holdings (HKD / USD FX)" },
+
+    { "ticker": "VOO", "market": "US", "asset_type": "ETF", "note": "Vanguard S&P 500 ETF" },
+    { "ticker": "QQQM", "market": "US", "asset_type": "ETF", "note": "Invesco Nasdaq 100 ETF" },
+    { "ticker": "SCHD", "market": "US", "asset_type": "ETF", "note": "Schwab US Dividend Equity ETF" },
+    { "ticker": "VTI", "market": "US", "asset_type": "ETF", "note": "Vanguard Total Stock Market ETF" },
+    { "ticker": "SPY", "market": "US", "asset_type": "ETF", "note": "SPDR S&P 500 ETF Trust" }
+  ]
+}

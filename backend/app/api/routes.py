@@ -1,0 +1,815 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from typing import Any, AsyncIterator, Literal
+
+import yfinance as yf
+from pathlib import Path
+from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from app.agents.graph import run_analysis
+from app.agents.nodes import GraphNodes, get_strategy_by_id, load_strategy_presets
+from app.auth import (
+    SESSION_COOKIE_NAME,
+    SESSION_TTL_SECONDS,
+    create_session_token,
+    get_authenticated_user,
+    is_superuser_request,
+    verify_credentials,
+)
+from app.config import get_settings
+from app.db.database import (
+    check_and_increment_rate_limit,
+    check_db_health,
+    get_cached_payload,
+    get_preset_reports,
+    get_report_by_id,
+    save_report,
+    set_cached_payload,
+)
+from app.llm.router import get_llm_router
+from app.schemas.market import (
+    AssetProfile,
+    EquityFundamentals,
+    EtfFundamentals,
+    NewsItem,
+    PricePoint,
+)
+from app.schemas.report import AnalysisReport
+from app.schemas.strategy import StrategyPlaybook
+from mcp_servers.market_data_mcp.server import (
+    fetch_asset_profile,
+    fetch_equity_fundamentals,
+    fetch_etf_fundamentals,
+    fetch_price_history,
+)
+from mcp_servers.news_intel_mcp.server import fetch_recent_news_items
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/api", tags=["investgenius"])
+
+PRIVATE_PORTFOLIO_PATH = Path(__file__).resolve().parents[2] / "data" / "private_portfolio.json"
+
+MARKET_CACHE_TTL_SECONDS = 6 * 3600  # 6 hours
+NEWS_CACHE_TTL_SECONDS = 2 * 3600  # 2 hours
+
+
+class AnalyzeStreamRequest(BaseModel):
+    ticker: str = Field(..., min_length=1, max_length=24)
+    strategy: StrategyPlaybook | None = None
+    strategy_id: str = "steady_compounder"
+    custom_focus: str = ""
+    language: Literal["en", "zh"] = "en"
+    bypass_passcode: str | None = None
+
+
+def _extract_client_ip(request: Request) -> str:
+    xff = request.headers.get("x-forwarded-for")
+    if xff:
+        return xff.split(",")[0].strip()
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+def _format_sse(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _build_cached_nodes() -> GraphNodes:
+    """Create GraphNodes with PostgreSQL market_cache wrapper (6h market / 2h news TTL)."""
+    loop = asyncio.get_running_loop()
+
+    def _run_coro_sync(coro: Any) -> Any:
+        try:
+            fut = asyncio.run_coroutine_threadsafe(coro, loop)
+            return fut.result(timeout=5.0)
+        except Exception:
+            return None
+
+    def cached_profile(ticker: str) -> AssetProfile:
+        key = f"profile:{ticker.strip().upper()}"
+        cached = _run_coro_sync(get_cached_payload(key))
+        if cached:
+            return AssetProfile.model_validate(cached)
+        res = fetch_asset_profile(ticker)
+        _run_coro_sync(set_cached_payload(key, res.model_dump(mode="json"), MARKET_CACHE_TTL_SECONDS))
+        return res
+
+    def cached_equity(ticker: str, max_fair_pe: float = 28.0) -> EquityFundamentals:
+        key = f"equity:{ticker.strip().upper()}:{max_fair_pe:.1f}"
+        cached = _run_coro_sync(get_cached_payload(key))
+        if cached:
+            return EquityFundamentals.model_validate(cached)
+        res = fetch_equity_fundamentals(ticker, max_fair_pe=max_fair_pe)
+        _run_coro_sync(set_cached_payload(key, res.model_dump(mode="json"), MARKET_CACHE_TTL_SECONDS))
+        return res
+
+    def cached_etf(ticker: str) -> EtfFundamentals:
+        key = f"etf:{ticker.strip().upper()}"
+        cached = _run_coro_sync(get_cached_payload(key))
+        if cached:
+            return EtfFundamentals.model_validate(cached)
+        res = fetch_etf_fundamentals(ticker)
+        _run_coro_sync(set_cached_payload(key, res.model_dump(mode="json"), MARKET_CACHE_TTL_SECONDS))
+        return res
+
+    def cached_history(ticker: str, period: str = "3y") -> list[PricePoint]:
+        key = f"history:{ticker.strip().upper()}:{period}"
+        cached = _run_coro_sync(get_cached_payload(key))
+        if cached and isinstance(cached.get("points"), list):
+            return [PricePoint.model_validate(p) for p in cached["points"]]
+        res = fetch_price_history(ticker, period=period)
+        _run_coro_sync(
+            set_cached_payload(
+                key,
+                {"points": [p.model_dump(mode="json") for p in res]},
+                MARKET_CACHE_TTL_SECONDS,
+            )
+        )
+        return res
+
+    def cached_news(ticker: str, queries: list[str] | None = None, days: int = 90) -> list[NewsItem]:
+        q_sig = "|".join(sorted((q.strip().lower() for q in (queries or []) if q.strip())))[:120]
+        key = f"news:{ticker.strip().upper()}:{days}:{hash(q_sig)}"
+        cached = _run_coro_sync(get_cached_payload(key))
+        if cached and isinstance(cached.get("items"), list):
+            return [NewsItem.model_validate(i) for i in cached["items"]]
+        res = fetch_recent_news_items(ticker, queries=queries, days=days)
+        _run_coro_sync(
+            set_cached_payload(
+                key,
+                {"items": [i.model_dump(mode="json") for i in res]},
+                NEWS_CACHE_TTL_SECONDS,
+            )
+        )
+        return res
+
+    return GraphNodes(
+        router=get_llm_router(),
+        profile_fn=cached_profile,
+        equity_fn=cached_equity,
+        etf_fn=cached_etf,
+        history_fn=cached_history,
+        news_fn=cached_news,
+    )
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=128)
+    password: str = Field(..., min_length=1, max_length=256)
+
+
+class PrivatePortfolioPayload(BaseModel):
+    cash_hkd: float = 0.0
+    positions: list[dict[str, Any]] = Field(default_factory=list)
+    watchlist: list[dict[str, Any]] = Field(default_factory=list)
+
+
+@router.get("/auth/status")
+async def auth_status(request: Request) -> dict[str, Any]:
+    settings = get_settings()
+    if not settings.auth_enabled:
+        return {"auth_required": False, "authenticated": True, "username": None, "role": "local"}
+    user = get_authenticated_user(request, settings)
+    return {
+        "auth_required": True,
+        "authenticated": user is not None,
+        "username": user,
+        "role": "superuser" if user else None,
+    }
+
+
+@router.post("/auth/login")
+async def auth_login(payload: LoginRequest, response: Response) -> dict[str, Any]:
+    settings = get_settings()
+    if not settings.auth_enabled:
+        return {"authenticated": True, "username": "local", "role": "local"}
+    if not verify_credentials(payload.username, payload.password, settings):
+        raise HTTPException(status_code=401, detail="Invalid username or password.")
+    token = create_session_token(payload.username, settings)
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=settings.auth_cookie_secure,
+        path="/",
+    )
+    return {"authenticated": True, "username": settings.auth_username.strip(), "role": "superuser"}
+
+
+@router.post("/auth/logout")
+async def auth_logout(response: Response) -> dict[str, Any]:
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return {"authenticated": False}
+
+
+@router.get("/portfolio/private")
+async def get_private_portfolio() -> dict[str, Any]:
+    """Return owner's gitignored private portfolio if present on disk (protected by auth gate when enabled)."""
+    if not PRIVATE_PORTFOLIO_PATH.is_file():
+        return {"enabled": False}
+    try:
+        data = json.loads(PRIVATE_PORTFOLIO_PATH.read_text(encoding="utf-8"))
+        return {
+            "enabled": True,
+            "cash_hkd": float(data.get("cash_hkd", 0.0)),
+            "positions": data.get("positions", []),
+            "watchlist": data.get("watchlist", []),
+        }
+    except Exception as exc:
+        logger.warning("Failed to read private portfolio file: %s", exc)
+        return {"enabled": False}
+
+
+@router.put("/portfolio/private")
+async def save_private_portfolio(payload: PrivatePortfolioPayload) -> dict[str, Any]:
+    """Persist edits back to the gitignored private portfolio file when present."""
+    if not PRIVATE_PORTFOLIO_PATH.is_file():
+        return {"saved": False, "reason": "Private portfolio storage is not enabled on this instance."}
+    try:
+        PRIVATE_PORTFOLIO_PATH.write_text(
+            json.dumps(payload.model_dump(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        return {"saved": True}
+    except Exception as exc:
+        logger.warning("Failed to save private portfolio file: %s", exc)
+        raise HTTPException(status_code=500, detail="Failed to save private portfolio.") from exc
+
+
+@router.get("/health")
+async def health_check() -> dict[str, Any]:
+    settings = get_settings()
+    db_ok, db_detail = await check_db_health()
+    return {
+        "status": "ok" if db_ok else "degraded",
+        "database": {"connected": db_ok, "detail": db_detail},
+        "openrouter": {
+            "configured": bool(settings.openrouter_api_key),
+            "primary_model": settings.llm_primary_model,
+        },
+        "daily_rate_limit_per_ip": settings.daily_rate_limit_per_ip,
+    }
+
+
+@router.get("/strategies", response_model=list[StrategyPlaybook])
+async def list_strategies() -> list[StrategyPlaybook]:
+    return load_strategy_presets()
+
+
+@router.get("/presets", response_model=list[AnalysisReport])
+async def list_presets(lang: Literal["en", "zh"] = Query(default="en")) -> list[AnalysisReport]:
+    reports = await get_preset_reports(language=lang)
+    if not reports and lang == "zh":
+        # Fallback to English presets if ZH presets haven't been seeded yet
+        reports = await get_preset_reports(language="en")
+    return reports
+
+
+@router.get("/reports/{report_id}", response_model=AnalysisReport)
+async def fetch_report(report_id: str) -> AnalysisReport:
+    report = await get_report_by_id(report_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail="Report not found.")
+    return report
+
+
+@router.post("/analyze/stream")
+async def analyze_stream(payload: AnalyzeStreamRequest, request: Request) -> StreamingResponse:
+    settings = get_settings()
+    client_ip = _extract_client_ip(request)
+    is_super = is_superuser_request(request, settings)
+    effective_bypass = (
+        settings.admin_passcode if (is_super and settings.admin_passcode) else payload.bypass_passcode
+    )
+    if is_super:
+        allowed, used, remaining = True, 0, 9999
+    else:
+        allowed, used, remaining = await check_and_increment_rate_limit(
+            client_ip,
+            daily_limit=settings.daily_rate_limit_per_ip,
+            bypass_passcode=effective_bypass,
+            admin_passcode=settings.admin_passcode,
+        )
+
+    if not allowed:
+        async def _rate_limited() -> AsyncIterator[str]:
+            yield _format_sse(
+                "error",
+                {
+                    "code": "RATE_LIMIT_EXCEEDED",
+                    "message": (
+                        f"Daily live analysis limit reached ({used}/{settings.daily_rate_limit_per_ip} runs/day). "
+                        "Explore the 5 instant preset reports or provide an admin passcode."
+                    ),
+                },
+            )
+
+        return StreamingResponse(
+            _rate_limited(),
+            status_code=429,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    strategy = payload.strategy or get_strategy_by_id(payload.strategy_id)
+    if payload.custom_focus.strip():
+        strategy = strategy.model_copy(update={"custom_focus": payload.custom_focus.strip()})
+
+    queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+
+    async def on_event(event_name: str, data: dict[str, Any]) -> None:
+        await queue.put((event_name, data))
+
+    async def _run_pipeline() -> None:
+        try:
+            nodes = _build_cached_nodes()
+            report = await run_analysis(
+                payload.ticker.strip(),
+                language=payload.language,
+                strategy=strategy,
+                nodes=nodes,
+                event_callback=on_event,
+            )
+            saved = await save_report(report, is_preset=False)
+            await queue.put(
+                (
+                    "report_ready",
+                    {
+                        "report_id": saved.report_id,
+                        "remaining_runs_today": remaining,
+                        "report": saved.model_dump(mode="json"),
+                    },
+                )
+            )
+        except Exception as exc:
+            logger.exception("Live analysis failed for %s", payload.ticker)
+            await queue.put(
+                (
+                    "error",
+                    {
+                        "code": "ANALYSIS_FAILED",
+                        "message": str(exc),
+                    },
+                )
+            )
+        finally:
+            await queue.put(None)
+
+    async def _event_generator() -> AsyncIterator[str]:
+        task = asyncio.create_task(_run_pipeline())
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                event_name, data = item
+                yield _format_sse(event_name, data)
+        finally:
+            if not task.done():
+                task.cancel()
+
+    return StreamingResponse(
+        _event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+# ==============================================================================
+# v1.5 Endpoints: Ticker/Name Search, Live Batch Quotes, Context-Aware AI Chat
+# ==============================================================================
+
+_QUOTE_MEM_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_QUOTE_CACHE_TTL_SEC = 60.0
+_USD_HKD_CACHE: tuple[float, float] | None = None
+_USD_HKD_TTL_SEC = 3600.0
+
+
+def _fetch_usd_hkd_sync() -> float:
+    global _USD_HKD_CACHE
+    now = time.time()
+    if _USD_HKD_CACHE and (now - _USD_HKD_CACHE[0]) < _USD_HKD_TTL_SEC:
+        return _USD_HKD_CACHE[1]
+    rate = 7.78
+    try:
+        t = yf.Ticker("USDHKD=X")
+        fi = t.fast_info
+        raw = (getattr(fi, "last_price", None) or fi.get("lastPrice")) if fi is not None else None
+        if raw is not None and 7.0 < float(raw) < 8.5:
+            rate = round(float(raw), 4)
+    except Exception as exc:
+        logger.debug("USD/HKD FX lookup failed, using fallback 7.78: %s", exc)
+    _USD_HKD_CACHE = (now, rate)
+    return rate
+
+
+@router.get("/fx/usd-hkd")
+async def get_usd_hkd_rate() -> dict[str, Any]:
+    """Return live USD/HKD exchange rate for Hong Kong investor portfolio conversion."""
+    rate = await asyncio.to_thread(_fetch_usd_hkd_sync)
+    return {"pair": "USD/HKD", "rate": rate}
+
+
+@router.get("/snapshot/{ticker}", response_model=AnalysisReport)
+async def get_ticker_snapshot(
+    ticker: str,
+    lang: Literal["en", "zh"] = Query(default="en"),
+    strategy_id: str = Query(default="steady_compounder"),
+) -> AnalysisReport:
+    """Instant deterministic market & fundamentals snapshot (0 LLM calls, Futu-style preview).
+    Users inspect live price, fundamentals, 3Y chart, and recent news before deciding to run AI analysis.
+    """
+    from datetime import datetime, timezone
+    from app.agents.nodes import evaluate_strategy_cards
+    from app.schemas.report import GuardrailResult
+
+    nodes = _build_cached_nodes()
+    strategy = get_strategy_by_id(strategy_id)
+    try:
+        profile = await asyncio.to_thread(nodes.profile_fn, ticker)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    norm = profile.normalized_ticker
+    if profile.asset_type == "ETF":
+        fund_task = asyncio.to_thread(nodes.etf_fn, norm)
+    else:
+        fund_task = asyncio.to_thread(nodes.equity_fn, norm, strategy.quant_rules.max_fair_pe)
+
+    hist_task = asyncio.to_thread(nodes.history_fn, norm, "3y")
+    news_task = asyncio.to_thread(nodes.news_fn, norm, [f"{norm} {profile.name} stock news"], 90)
+    fundamentals, price_history, news_items = await asyncio.gather(fund_task, hist_task, news_task)
+
+    if fundamentals.current_price is None and not price_history:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Ticker '{norm}' not found or has no market data. Try searching by name or verify the code.",
+        )
+
+    cards = evaluate_strategy_cards(fundamentals, strategy, language=lang)
+    currency_audit = (
+        fundamentals.currency_audit if isinstance(fundamentals, EquityFundamentals) else None
+    )
+
+    return AnalysisReport(
+        report_id=None,
+        ticker=norm,
+        name=profile.name,
+        asset_type=profile.asset_type,
+        language=lang,
+        strategy_id=strategy.strategy_id,
+        generated_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        current_price=fundamentals.current_price,
+        currency=fundamentals.currency,
+        valuation_thermometer=fundamentals.valuation_thermometer,
+        verdict_summary="",
+        compounder_cards=cards,
+        price_history=price_history,
+        bull_case=[],
+        bear_case=[],
+        cross_verification_notes=[],
+        risk_radar=[],
+        currency_audit=currency_audit,
+        fundamentals=fundamentals,
+        news_items=news_items,
+        guardrail=GuardrailResult(passed=True, checked_numbers_count=0, matched_numbers_count=0),
+        trace=[],
+        disclaimer="For informational and research purposes only. Not financial advice.",
+    )
+
+
+class SearchResultItem(BaseModel):
+    symbol: str
+    name: str
+    exchange: str = ""
+    asset_type: Literal["EQUITY", "ETF"] = "EQUITY"
+
+
+class QuotesRequest(BaseModel):
+    tickers: list[str] = Field(..., max_length=30)
+    force: bool = False
+
+
+class QuoteItem(BaseModel):
+    ticker: str
+    name: str
+    price: float | None = None
+    prev_close: float | None = None
+    change: float | None = None
+    change_pct: float | None = None
+    currency: str = "USD"
+
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(..., min_length=1, max_length=4000)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=2000)
+    history: list[ChatMessage] = Field(default_factory=list, max_length=16)
+    language: Literal["en", "zh"] = "en"
+    active_report: dict[str, Any] | None = None
+    portfolio_summary: dict[str, Any] | None = None
+    bypass_passcode: str | None = None
+
+
+class ChatResponse(BaseModel):
+    reply: str
+    model_used: str
+    latency_ms: int
+
+
+def _search_tickers_sync(query: str) -> list[SearchResultItem]:
+    q = query.strip()
+    if not q:
+        return []
+    results: list[SearchResultItem] = []
+    seen: set[str] = set()
+    try:
+        search = yf.Search(q, max_results=10)
+        quotes = getattr(search, "quotes", None) or []
+        for item in quotes:
+            sym = str(item.get("symbol") or "").strip().upper()
+            qtype = str(item.get("quoteType") or "").upper()
+            if not sym or sym in seen or qtype not in {"EQUITY", "ETF", "MUTUALFUND"}:
+                continue
+            seen.add(sym)
+            name = str(item.get("shortname") or item.get("longname") or sym).strip()
+            exch = str(item.get("exchDisp") or item.get("exchange") or "").strip()
+            asset_type: Literal["EQUITY", "ETF"] = "ETF" if qtype in {"ETF", "MUTUALFUND"} else "EQUITY"
+            results.append(
+                SearchResultItem(symbol=sym, name=name, exchange=exch, asset_type=asset_type)
+            )
+            if len(results) >= 8:
+                break
+    except Exception as exc:
+        logger.debug("yfinance Search failed for %s: %s", q, exc)
+    return results
+
+
+def _fetch_single_quote_sync(raw_ticker: str, force: bool = False) -> QuoteItem:
+    from mcp_servers.market_data_mcp.calculators import normalize_ticker, safe_round
+
+    norm = normalize_ticker(raw_ticker)
+    now = time.time()
+    cached = _QUOTE_MEM_CACHE.get(norm)
+    if not force and cached and (now - cached[0]) < _QUOTE_CACHE_TTL_SEC:
+        return QuoteItem.model_validate(cached[1])
+
+    price: float | None = None
+    prev_close: float | None = None
+    currency = "HKD" if norm.endswith(".HK") else "USD"
+    name = norm
+    try:
+        t = yf.Ticker(norm)
+        fi = t.fast_info
+        if fi is not None:
+            raw_p = getattr(fi, "last_price", None) or fi.get("lastPrice")
+            raw_prev = getattr(fi, "previous_close", None) or fi.get("previousClose")
+            raw_ccy = getattr(fi, "currency", None) or fi.get("currency")
+            if raw_p is not None:
+                price = safe_round(float(raw_p), 3)
+            if raw_prev is not None:
+                prev_close = safe_round(float(raw_prev), 3)
+            if raw_ccy:
+                currency = str(raw_ccy).upper()
+
+        # Check extended hours (pre-market / post-market) for US equities when active
+        if "." not in norm:
+            try:
+                info = t.info or {}
+                mstate = str(info.get("marketState") or "").upper()
+                if mstate == "PRE" and info.get("preMarketPrice"):
+                    price = safe_round(float(info["preMarketPrice"]), 3)
+                    if info.get("regularMarketPrice"):
+                        prev_close = safe_round(float(info["regularMarketPrice"]), 3)
+                elif mstate == "POST" and info.get("postMarketPrice"):
+                    price = safe_round(float(info["postMarketPrice"]), 3)
+                    if info.get("regularMarketPrice"):
+                        prev_close = safe_round(float(info["regularMarketPrice"]), 3)
+            except Exception:
+                pass
+
+        if price is None:
+            hist = t.history(period="5d", interval="1d")
+            if hist is not None and not hist.empty and "Close" in hist.columns:
+                closes = hist["Close"].dropna().tolist()
+                if closes:
+                    price = safe_round(float(closes[-1]), 3)
+                if len(closes) >= 2:
+                    prev_close = safe_round(float(closes[-2]), 3)
+    except Exception as exc:
+        logger.debug("Fast quote failed for %s: %s", norm, exc)
+
+    change: float | None = None
+    change_pct: float | None = None
+    if price is not None and prev_close is not None and prev_close > 0:
+        change = round(price - prev_close, 2)
+        change_pct = round((change / prev_close) * 100.0, 2)
+
+    item = QuoteItem(
+        ticker=norm,
+        name=name,
+        price=price,
+        prev_close=prev_close,
+        change=change,
+        change_pct=change_pct,
+        currency=currency,
+    )
+    if price is not None:
+        _QUOTE_MEM_CACHE[norm] = (now, item.model_dump())
+    return item
+
+
+@router.get("/search", response_model=list[SearchResultItem])
+async def search_tickers(q: str = Query(..., min_length=1, max_length=64)) -> list[SearchResultItem]:
+    """Search equities & ETFs by ticker symbol or company name."""
+    return await asyncio.to_thread(_search_tickers_sync, q)
+
+
+@router.post("/quotes", response_model=dict[str, QuoteItem])
+async def batch_quotes(payload: QuotesRequest) -> dict[str, QuoteItem]:
+    """Fetch live prices & daily % changes for watchlist and paper portfolio tickers."""
+    unique_tickers = list(dict.fromkeys([t.strip().upper() for t in payload.tickers if t.strip()]))[:30]
+    if not unique_tickers:
+        return {}
+    items = await asyncio.gather(
+        *[
+            asyncio.to_thread(_fetch_single_quote_sync, t, True)
+            if payload.force
+            else asyncio.to_thread(_fetch_single_quote_sync, t)
+            for t in unique_tickers
+        ]
+    )
+    return {item.ticker: item for item in items}
+
+
+class RuntimeSettingsPayload(BaseModel):
+    llm_primary_model: str | None = None
+    llm_fallback_models: str | None = None
+    llm_timeout_seconds: int | None = Field(default=None, ge=10, le=180)
+    daily_rate_limit_per_ip: int | None = Field(default=None, ge=1, le=500)
+    news_provider: Literal["ddg_yf", "tavily"] | None = None
+    tavily_api_key: str | None = None
+    admin_passcode: str | None = None
+
+
+@router.get("/settings")
+async def get_runtime_settings() -> dict[str, Any]:
+    """Return safe runtime platform settings (never exposes API keys)."""
+    settings = get_settings()
+    db_ok, db_detail = await check_db_health()
+    return {
+        "brand_en": "InvestGenius",
+        "brand_zh": "投资天才",
+        "openrouter_configured": bool(settings.openrouter_api_key),
+        "llm_primary_model": settings.llm_primary_model,
+        "llm_fallback_models": settings.llm_fallback_models,
+        "llm_timeout_seconds": settings.llm_timeout_seconds,
+        "llm_max_concurrency": settings.llm_max_concurrency,
+        "news_provider": settings.news_provider,
+        "tavily_configured": bool(settings.tavily_api_key),
+        "sec_edgar_enabled": True,
+        "daily_rate_limit_per_ip": settings.daily_rate_limit_per_ip,
+        "database_connected": db_ok,
+        "database_detail": db_detail,
+    }
+
+
+@router.post("/settings")
+async def update_runtime_settings(payload: RuntimeSettingsPayload) -> dict[str, Any]:
+    """Update runtime LLM/platform settings in-memory (requires ADMIN_PASSCODE if configured)."""
+    settings = get_settings()
+    if settings.admin_passcode:
+        if not payload.admin_passcode or payload.admin_passcode != settings.admin_passcode:
+            raise HTTPException(
+                status_code=403,
+                detail="Invalid or missing admin passcode. Enter ADMIN_PASSCODE to modify backend settings.",
+            )
+    if payload.llm_primary_model is not None and payload.llm_primary_model.strip():
+        settings.llm_primary_model = payload.llm_primary_model.strip()
+    if payload.llm_fallback_models is not None:
+        settings.llm_fallback_models = payload.llm_fallback_models.strip()
+    if payload.llm_timeout_seconds is not None:
+        settings.llm_timeout_seconds = payload.llm_timeout_seconds
+    if payload.daily_rate_limit_per_ip is not None:
+        settings.daily_rate_limit_per_ip = payload.daily_rate_limit_per_ip
+    if payload.news_provider is not None:
+        settings.news_provider = payload.news_provider
+    if payload.tavily_api_key is not None and payload.tavily_api_key.strip():
+        settings.tavily_api_key = payload.tavily_api_key.strip()
+    return await get_runtime_settings()
+
+
+@router.post("/chat", response_model=ChatResponse)
+async def research_chat(payload: ChatRequest, request: Request) -> ChatResponse:
+    """Context-aware AI Research Assistant grounded in the active report, user portfolio, and InvestGenius architecture."""
+    settings = get_settings()
+    client_ip = _extract_client_ip(request)
+    chat_daily_limit = max(settings.daily_rate_limit_per_ip * 5, 20)
+    if is_superuser_request(request, settings):
+        allowed, used = True, 0
+    else:
+        allowed, used, _remaining = await check_and_increment_rate_limit(
+            f"chat:{client_ip}",
+            daily_limit=chat_daily_limit,
+            bypass_passcode=payload.bypass_passcode,
+            admin_passcode=settings.admin_passcode,
+        )
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"Daily AI Copilot limit reached ({used}/{chat_daily_limit} messages/day). "
+                "Provide an admin passcode in Settings for unlimited access."
+            ),
+        )
+
+    lang_note = (
+        "Respond in clear, well-formatted Simplified Chinese (简体中文) using clean Markdown: "
+        "short ### section headings, concise bullet points, **bold** key numbers/conclusions, "
+        "and compact Markdown tables when comparing multiple metrics."
+        if payload.language == "zh"
+        else "Respond in clear, well-formatted English using clean Markdown: "
+        "short ### section headings, concise bullet points, **bold** key numbers/conclusions, "
+        "and compact Markdown tables when comparing multiple metrics."
+    )
+
+    context_blocks: list[str] = [
+        (
+            "ABOUT INVESTGENIUS ARCHITECTURE:\n"
+            "- InvestGenius (投资天才) is an AI Long-Term Value & Anti-FOMO Equity/ETF Research Terminal built with FastAPI, LangGraph (parallel quant + news fan-out), "
+            "2 FastMCP servers (market-data-mcp & news-intel-mcp), PostgreSQL cache/rate-limiter, and a pure-Python Critic Guardrail.\n"
+            "- Valuation Thermometer (0-100): 0-35 COOL (Value Zone), 36-65 FAIR (Neutral/DCA), 66-100 HOT (Peak/FOMO Risk).\n"
+            "- Equity Thermometer weights: 3Y Price Position (35%), Valuation Multiple Heat (30%), Analyst Target Consensus (20%), Shareholder Yield Cushion (15%).\n"
+            "- ETF Thermometer weights: 3Y Price Position (50%), Distance from 200D MA (30%), Drawdown from 3Y High (20%).\n"
+            "- Cross-currency HK stocks (e.g., HKD trading vs CNY reporting) are automatically FX-normalized before computing ratios.\n"
+            "- Negative/distorted Trailing PE stocks (e.g., TTWO) automatically fall back to Forward PE, P/S, and Cash-to-Debt."
+        )
+    ]
+
+    if payload.active_report:
+        rep = payload.active_report
+        compact_report = {
+            "ticker": rep.get("ticker"),
+            "name": rep.get("name"),
+            "asset_type": rep.get("asset_type"),
+            "current_price": rep.get("current_price"),
+            "currency": rep.get("currency"),
+            "valuation_thermometer": rep.get("valuation_thermometer"),
+            "verdict_summary": rep.get("verdict_summary"),
+            "compounder_cards": rep.get("compounder_cards"),
+            "bull_case": rep.get("bull_case"),
+            "bear_case": rep.get("bear_case"),
+            "cross_verification_notes": rep.get("cross_verification_notes"),
+            "fundamentals": rep.get("fundamentals"),
+            "risk_radar": (rep.get("risk_radar") or [])[:5],
+        }
+        context_blocks.append(
+            "ACTIVE ASSET REPORT CONTEXT:\n" + json.dumps(compact_report, ensure_ascii=False)[:6500]
+        )
+
+    if payload.portfolio_summary:
+        context_blocks.append(
+            "USER PAPER PORTFOLIO & WATCHLIST CONTEXT:\n"
+            + json.dumps(payload.portfolio_summary, ensure_ascii=False)[:2500]
+        )
+
+    system_prompt = (
+        "You are InvestGenius Copilot (投资天才 AI 助手), a sharp, objective, long-term equity & ETF research assistant embedded in the InvestGenius trading terminal.\n"
+        f"{lang_note}\n"
+        "RULES:\n"
+        "1. Base all numerical answers strictly on ACTIVE ASSET REPORT CONTEXT and USER PAPER PORTFOLIO CONTEXT below. Never invent prices or ratios.\n"
+        "2. When the user asks about their holdings, reference their actual cost basis, unrealized P&L, and position weight to offer disciplined risk-management perspectives (e.g., position sizing, staggered DCA, concentration awareness).\n"
+        "3. Always remain educational and objective; never guarantee returns. End investment-decision replies with a brief reminder that this is for research only, not financial advice.\n\n"
+        + "\n\n".join(context_blocks)
+    )
+
+    chat_messages = [{"role": m.role, "content": m.content} for m in payload.history[-10:]]
+    chat_messages.append({"role": "user", "content": payload.message})
+
+    try:
+        router = get_llm_router()
+        reply, usage = await router.generate_chat(
+            system_prompt=system_prompt,
+            messages=chat_messages,
+            temperature=0.35,
+        )
+        return ChatResponse(reply=reply, model_used=usage.model_used, latency_ms=usage.latency_ms)
+    except Exception as exc:
+        logger.exception("Chat endpoint failed")
+        raise HTTPException(status_code=502, detail=f"AI Copilot temporarily unavailable: {exc}") from exc

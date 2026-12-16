@@ -1,0 +1,63 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: investgenius-postgres
+    restart: unless-stopped
+    mem_limit: 150m
+    environment:
+      POSTGRES_USER: valueguard
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-valueguard_prod}
+      POSTGRES_DB: valueguard
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=32MB"
+      - "-c"
+      - "max_connections=20"
+      - "-c"
+      - "work_mem=2MB"
+      - "-c"
+      - "maintenance_work_mem=16MB"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U valueguard -d valueguard"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: investgenius-backend
+    restart: unless-stopped
+    mem_limit: 350m
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://valueguard:${POSTGRES_PASSWORD:-valueguard_prod}@postgres:5432/valueguard
+      APP_ENV: production
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./backend/data:/app/backend/data
+    expose:
+      - "8000"
+
+  frontend:
+    image: nginx:alpine
+    container_name: investgenius-frontend
+    restart: unless-stopped
+    mem_limit: 40m
+    ports:
+      - "${APP_PORT:-8080}:80"
+    volumes:
+      - ./frontend/dist:/usr/share/nginx/html:ro
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:
