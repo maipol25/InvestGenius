@@ -588,9 +588,9 @@ export default function App() {
                 e.preventDefault();
                 void loadMarketSnapshot(tickerInput);
               }}
-              className="flex flex-1 flex-wrap items-center gap-2 xl:max-w-3xl xl:justify-end"
+              className="flex flex-1 flex-wrap items-center gap-1.5 xl:flex-nowrap xl:justify-end"
             >
-              <div className="relative min-w-[230px] flex-1">
+              <div className="relative min-w-[160px] flex-1 xl:max-w-[220px]">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
                 <input
                   type="text"

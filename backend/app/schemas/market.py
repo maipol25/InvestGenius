@@ -30,6 +30,13 @@ class ValuationThermometer(BaseModel):
     asset_type: AssetType
     breakdown: list[ThermometerBreakdownItem] = Field(default_factory=list)
     missing_components: list[str] = Field(default_factory=list)
+    # 2D Anti-Value-Trap Scoring (higher = stronger / safer)
+    valuation_safety_score: float | None = Field(default=None, ge=0.0, le=100.0)
+    quality_score: float | None = Field(default=None, ge=0.0, le=100.0)
+    composite_score: float | None = Field(default=None, ge=0.0, le=100.0)
+    data_completeness_pct: int = Field(default=100, ge=0, le=100)
+    confidence_level: Literal["HIGH", "MEDIUM", "LOW"] = "HIGH"
+    value_trap_warning: str | None = None
 
 
 class AssetProfile(BaseModel):

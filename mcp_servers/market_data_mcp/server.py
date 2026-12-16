@@ -35,6 +35,8 @@ from mcp_servers.market_data_mcp.calculators import (
     compute_cagr_and_max_drawdown,
     compute_equity_thermometer,
     compute_etf_thermometer,
+    enrich_equity_2d_score,
+    enrich_etf_2d_score,
     normalize_ticker,
     safe_round,
 )
@@ -355,6 +357,75 @@ def _get_ticker_history_cached(norm: str, period: str = "3y") -> pd.DataFrame:
         return pd.DataFrame()
 
 
+def _extract_statement_fallbacks(ticker_obj: yf.Ticker, info: dict[str, Any]) -> dict[str, float | None]:
+    """Fallback to income_stmt & balance_sheet when yfinance .info omits HK/global corporate ratios."""
+    out: dict[str, float | None] = {
+        "roe_pct": None,
+        "rev_growth_pct": None,
+        "ni_growth_pct": None,
+        "total_cash": None,
+        "total_debt": None,
+        "debt_to_equity": None,
+    }
+    need_income = info.get("returnOnEquity") is None or info.get("revenueGrowth") is None or info.get("earningsGrowth") is None
+    need_balance = info.get("returnOnEquity") is None or info.get("totalCash") is None or info.get("totalDebt") is None or info.get("debtToEquity") is None
+    if not need_income and not need_balance:
+        return out
+    if time.time() < _YF_COOLDOWN_UNTIL or info.get("_source") == "tencent_fallback":
+        return out
+
+    def _first_two(df: pd.DataFrame | None, labels: tuple[str, ...]) -> tuple[float | None, float | None]:
+        if df is None or df.empty:
+            return None, None
+        for lb in labels:
+            if lb in df.index:
+                vals = [_to_float(v) for v in df.loc[lb].dropna().tolist()]
+                vals = [v for v in vals if v is not None]
+                if vals:
+                    return vals[0], (vals[1] if len(vals) >= 2 else None)
+        return None, None
+
+    latest_ni: float | None = None
+    try:
+        if need_income:
+            inc = ticker_obj.income_stmt
+            rev0, rev1 = _first_two(inc, ("Total Revenue", "Operating Revenue", "Revenue"))
+            if rev0 is not None and rev1 is not None and abs(rev1) > 0:
+                out["rev_growth_pct"] = safe_round(((rev0 - rev1) / abs(rev1)) * 100.0, 2)
+            ni0, ni1 = _first_two(
+                inc,
+                ("Net Income", "Net Income Common Stockholders", "Net Income Including Noncontrolling Interests"),
+            )
+            latest_ni = ni0
+            if ni0 is not None and ni1 is not None and abs(ni1) > 0:
+                out["ni_growth_pct"] = safe_round(((ni0 - ni1) / abs(ni1)) * 100.0, 2)
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("Income statement fallback failed: %s", exc)
+
+    try:
+        if need_balance:
+            bs = ticker_obj.balance_sheet
+            cash0, _ = _first_two(
+                bs,
+                ("Cash And Cash Equivalents", "Cash Cash Equivalents And Short Term Investments", "Cash Financial"),
+            )
+            debt0, _ = _first_two(bs, ("Total Debt", "Long Term Debt And Capital Lease Obligation", "Long Term Debt"))
+            eq0, _ = _first_two(
+                bs,
+                ("Stockholders Equity", "Total Equity Gross Minority Interest", "Common Stock Equity"),
+            )
+            out["total_cash"] = cash0
+            out["total_debt"] = debt0
+            if debt0 is not None and eq0 is not None and eq0 > 0:
+                out["debt_to_equity"] = safe_round(debt0 / eq0, 2)
+            if latest_ni is not None and eq0 is not None and eq0 > 0:
+                out["roe_pct"] = safe_round((latest_ni / eq0) * 100.0, 2)
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("Balance sheet fallback failed: %s", exc)
+
+    return out
+
+
 def fetch_asset_profile(ticker: str) -> AssetProfile:
     norm = normalize_ticker(ticker)
     info = _get_ticker_info_cached(norm)
@@ -422,9 +493,14 @@ def fetch_equity_fundamentals(ticker: str, max_fair_pe: float = 28.0) -> EquityF
     )
 
     market_cap = _to_float(info.get("marketCap"))
+    stmt_fb = _extract_statement_fallbacks(t, info)
     raw_fcf = _extract_fcf_fallback(t, info)
     raw_cash = _to_float(info.get("totalCash"))
+    if raw_cash is None:
+        raw_cash = stmt_fb["total_cash"]
     raw_debt = _to_float(info.get("totalDebt"))
+    if raw_debt is None:
+        raw_debt = stmt_fb["total_debt"]
 
     converted_fcf = convert_to_trading_currency(raw_fcf, currency_audit)
     converted_cash = convert_to_trading_currency(raw_cash, currency_audit)
@@ -450,27 +526,27 @@ def fetch_equity_fundamentals(ticker: str, max_fair_pe: float = 28.0) -> EquityF
     if trailing_pe is None:
         missing["trailing_pe"] = trailing_pe_note or "Trailing PE unavailable."
 
-    # Profitability, Growth & Leverage
+    # Profitability, Growth & Leverage (with financial statement fallbacks for HK/global stocks)
     raw_roe = _to_float(info.get("returnOnEquity"))
-    roe_pct = safe_round(raw_roe * 100.0, 2) if raw_roe is not None else None
+    roe_pct = safe_round(raw_roe * 100.0, 2) if raw_roe is not None else stmt_fb["roe_pct"]
     if roe_pct is None:
-        missing["roe_pct"] = "Return on Equity (ROE) unavailable in yfinance."
+        missing["roe_pct"] = "Return on Equity (ROE) unavailable from data source."
 
     raw_rev_g = _to_float(info.get("revenueGrowth"))
-    rev_growth_pct = safe_round(raw_rev_g * 100.0, 2) if raw_rev_g is not None else None
+    rev_growth_pct = safe_round(raw_rev_g * 100.0, 2) if raw_rev_g is not None else stmt_fb["rev_growth_pct"]
     if rev_growth_pct is None:
-        missing["revenue_growth_yoy_pct"] = "YoY revenue growth unavailable."
+        missing["revenue_growth_yoy_pct"] = "YoY revenue growth unavailable from data source."
 
     raw_ni_g = _to_float(info.get("earningsGrowth"))
-    ni_growth_pct = safe_round(raw_ni_g * 100.0, 2) if raw_ni_g is not None else None
+    ni_growth_pct = safe_round(raw_ni_g * 100.0, 2) if raw_ni_g is not None else stmt_fb["ni_growth_pct"]
     if ni_growth_pct is None:
-        missing["net_income_growth_yoy_pct"] = "YoY net income growth unavailable."
+        missing["net_income_growth_yoy_pct"] = "YoY net income growth unavailable from data source."
 
     # yfinance reports debtToEquity as a percentage (e.g., 150.0 = 1.50x)
     raw_dte = _to_float(info.get("debtToEquity"))
-    debt_to_equity = safe_round(raw_dte / 100.0, 2) if raw_dte is not None else None
+    debt_to_equity = safe_round(raw_dte / 100.0, 2) if raw_dte is not None else stmt_fb["debt_to_equity"]
     if debt_to_equity is None:
-        missing["debt_to_equity"] = "Debt-to-Equity ratio unavailable."
+        missing["debt_to_equity"] = "Debt-to-Equity ratio unavailable from data source."
 
     dividend_yield_pct = _extract_dividend_yield_pct(info, current_price)
 
@@ -492,6 +568,16 @@ def fetch_equity_fundamentals(ticker: str, max_fair_pe: float = 28.0) -> EquityF
         fcf_yield_pct=fcf_yield_pct,
         dividend_yield_pct=dividend_yield_pct,
         max_fair_pe=max_fair_pe,
+    )
+    thermometer = enrich_equity_2d_score(
+        thermometer,
+        roe_pct=roe_pct,
+        free_cash_flow=converted_fcf,
+        fcf_yield_pct=fcf_yield_pct,
+        revenue_growth_yoy_pct=rev_growth_pct,
+        net_income_growth_yoy_pct=ni_growth_pct,
+        debt_to_equity=debt_to_equity,
+        cash_to_debt=cash_to_debt,
     )
 
     return EquityFundamentals(
@@ -613,6 +699,13 @@ def fetch_etf_fundamentals(ticker: str) -> EtfFundamentals:
         low_3y=low_3y,
         high_3y=high_3y,
         ma_200d=ma_200d,
+    )
+    thermometer = enrich_etf_2d_score(
+        thermometer,
+        expense_ratio_pct=expense_ratio_pct,
+        cagr_3y_pct=cagr_3y,
+        max_drawdown_3y_pct=max_dd_3y,
+        top_10_weight_pct=top_10_weight_pct,
     )
 
     return EtfFundamentals(

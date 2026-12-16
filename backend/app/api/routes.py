@@ -932,11 +932,10 @@ async def research_chat(payload: ChatRequest, request: Request) -> ChatResponse:
         rep = payload.active_report
         raw_th = rep.get("valuation_thermometer") or {}
         raw_heat = raw_th.get("score")
-        inv_score = (
-            round(max(0.0, min(100.0, 100.0 - float(raw_heat))), 1)
-            if isinstance(raw_heat, (int, float))
-            else None
-        )
+        safety_score = raw_th.get("valuation_safety_score")
+        if safety_score is None and isinstance(raw_heat, (int, float)):
+            safety_score = round(max(0.0, min(100.0, 100.0 - float(raw_heat))), 1)
+        inv_score = raw_th.get("composite_score") if raw_th.get("composite_score") is not None else safety_score
         compact_report = {
             "ticker": rep.get("ticker"),
             "name": rep.get("name"),
@@ -944,6 +943,10 @@ async def research_chat(payload: ChatRequest, request: Request) -> ChatResponse:
             "current_price": rep.get("current_price"),
             "currency": rep.get("currency"),
             "investment_score": inv_score,
+            "quality_score": raw_th.get("quality_score"),
+            "valuation_safety_score": safety_score,
+            "data_completeness_pct": raw_th.get("data_completeness_pct", 100),
+            "value_trap_warning": raw_th.get("value_trap_warning"),
             "investment_score_zone": raw_th.get("zone"),
             "valuation_thermometer": raw_th,
             "verdict_summary": rep.get("verdict_summary"),

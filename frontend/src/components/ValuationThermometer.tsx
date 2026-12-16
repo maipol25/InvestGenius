@@ -34,14 +34,30 @@ export const ValuationThermometer: React.FC<Props> = ({
 }) => {
   const { valuation_thermometer: th } = report;
   const rawTemp = Math.max(0, Math.min(100, th.score));
-  // Invert heat temperature into intuitive Investment Score (higher = better entry)
-  const score = Math.max(0, Math.min(100, Number((100 - rawTemp).toFixed(1))));
+  const safetyScore =
+    th.valuation_safety_score !== undefined && th.valuation_safety_score !== null
+      ? th.valuation_safety_score
+      : Number((100 - rawTemp).toFixed(1));
+  const qualityScore = th.quality_score ?? null;
+  const score =
+    th.composite_score !== undefined && th.composite_score !== null
+      ? Math.max(0, Math.min(100, th.composite_score))
+      : Math.max(0, Math.min(100, safetyScore));
+  const completeness = th.data_completeness_pct ?? 100;
+  const valueTrapWarning = th.value_trap_warning ?? null;
   const displayPrice = liveQuote?.price ?? report.current_price;
   const dayChange = liveQuote?.change ?? null;
   const dayPct = liveQuote?.change_pct ?? null;
 
+  const effectiveZone =
+    valueTrapWarning || score < 65
+      ? score < 35
+        ? "HOT"
+        : "FAIR"
+      : "COOL";
+
   const zoneMeta =
-    th.zone === "COOL"
+    effectiveZone === "COOL"
       ? {
           colorText: "text-emerald-400",
           bgSoft: "bg-emerald-950/40 border-emerald-500/30",
@@ -50,7 +66,7 @@ export const ValuationThermometer: React.FC<Props> = ({
           label: t(lang, "zoneCool"),
           Icon: Award,
         }
-      : th.zone === "HOT"
+      : effectiveZone === "HOT"
       ? {
           colorText: "text-rose-400",
           bgSoft: "bg-rose-950/40 border-rose-500/30",
@@ -63,9 +79,13 @@ export const ValuationThermometer: React.FC<Props> = ({
           colorText: "text-amber-400",
           bgSoft: "bg-amber-950/35 border-amber-500/30",
           badgeBg: "bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30",
-          badgeText: t(lang, "scoreBadgeNeutral"),
-          label: t(lang, "zoneFair"),
-          Icon: Gauge,
+          badgeText: valueTrapWarning
+            ? lang === "zh"
+              ? "需核实 / 封顶"
+              : "CAPPED"
+            : t(lang, "scoreBadgeNeutral"),
+          label: valueTrapWarning ? valueTrapWarning : t(lang, "zoneFair"),
+          Icon: valueTrapWarning ? AlertTriangle : Gauge,
         };
 
   const ZoneIcon = zoneMeta.Icon;
@@ -175,8 +195,8 @@ export const ValuationThermometer: React.FC<Props> = ({
                 onClick={onOpenAiReport}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
                   isFreshAiReport
-                    ? "animate-bounce bg-violet-500 text-white shadow-[0_0_18px_rgba(139,92,246,0.55)] ring-2 ring-violet-300/60 hover:bg-violet-400"
-                    : "border border-violet-500/40 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25"
+                    ? "animate-bounce bg-violet-600 text-white shadow-[0_0_18px_rgba(124,58,237,0.5)] ring-2 ring-violet-300/70 hover:bg-violet-500"
+                    : "border border-violet-500/50 bg-violet-600 text-white shadow-sm hover:bg-violet-500"
                 }`}
               >
                 <FileText className="h-3.5 w-3.5" />
@@ -255,11 +275,43 @@ export const ValuationThermometer: React.FC<Props> = ({
               <span>{t(lang, "scoreScaleLow")}</span>
               <span>35</span>
               <span>65</span>
-              <span>{t(lang, "scoreScaleHigh")}</span>
+              <span>{lang === "zh" ? "100 优" : "100 Strong"}</span>
             </div>
           </div>
 
-          <p className={`mt-2.5 text-xs font-medium ${zoneMeta.colorText}`}>{zoneMeta.label}</p>
+          {/* 2D Sub-Scores Breakdown: Quality x Valuation Safety + Completeness */}
+          <div className="mt-3 grid grid-cols-3 gap-1.5 rounded-xl border border-slate-700/60 bg-slate-900/60 p-2 text-center">
+            <div>
+              <div className="text-[10px] text-slate-400">{lang === "zh" ? "公司质量" : "Quality"}</div>
+              <div className="font-mono text-xs font-bold text-slate-200">
+                {qualityScore !== null ? qualityScore.toFixed(0) : "N/A"}
+              </div>
+            </div>
+            <div className="border-x border-slate-700/60">
+              <div className="text-[10px] text-slate-400">{lang === "zh" ? "估值安全" : "Safety"}</div>
+              <div className="font-mono text-xs font-bold text-slate-200">
+                {safetyScore.toFixed(0)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] text-slate-400">{lang === "zh" ? "数据完整" : "Data"}</div>
+              <div
+                className={`font-mono text-xs font-bold ${
+                  completeness >= 75
+                    ? "text-emerald-400"
+                    : completeness >= 50
+                    ? "text-amber-400"
+                    : "text-rose-400"
+                }`}
+              >
+                {completeness}%
+              </div>
+            </div>
+          </div>
+
+          <p className={`mt-2.5 text-xs font-medium leading-relaxed ${zoneMeta.colorText}`}>
+            {zoneMeta.label}
+          </p>
         </div>
       </div>
     </section>

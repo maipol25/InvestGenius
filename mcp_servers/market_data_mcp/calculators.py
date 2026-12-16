@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import re
+from typing import Literal
 
 from app.schemas.market import (
     ThermometerBreakdownItem,
@@ -141,6 +142,180 @@ def _aggregate_thermometer(
         asset_type=asset_type,  # type: ignore[arg-type]
         breakdown=breakdown,
         missing_components=missing,
+        valuation_safety_score=round(clamp(100.0 - final_score, 0.0, 100.0), 1),
+    )
+
+
+def enrich_equity_2d_score(
+    thermometer: ValuationThermometer,
+    *,
+    roe_pct: float | None,
+    free_cash_flow: float | None,
+    fcf_yield_pct: float | None,
+    revenue_growth_yoy_pct: float | None,
+    net_income_growth_yoy_pct: float | None,
+    debt_to_equity: float | None,
+    cash_to_debt: float | None,
+) -> ValuationThermometer:
+    """Attach 2D Quality x Valuation Safety composite score with Anti-Value-Trap & Missing-Data Caps."""
+    safety = round(clamp(100.0 - thermometer.score, 0.0, 100.0), 1)
+    pillar_scores: list[float] = []
+
+    # 1. Profitability (ROE)
+    if roe_pct is not None:
+        if roe_pct >= 25.0:
+            s_roe = 95.0
+        elif roe_pct >= 15.0:
+            s_roe = 75.0 + (roe_pct - 15.0) * 2.0
+        elif roe_pct >= 5.0:
+            s_roe = 45.0 + (roe_pct - 5.0) * 3.0
+        elif roe_pct > 0.0:
+            s_roe = 25.0 + roe_pct * 4.0
+        else:
+            s_roe = 15.0
+        pillar_scores.append(clamp(s_roe))
+
+    # 2. Free Cash Flow Quality
+    if free_cash_flow is not None or fcf_yield_pct is not None:
+        if free_cash_flow is not None and free_cash_flow < 0:
+            s_fcf = 20.0
+        elif fcf_yield_pct is not None:
+            s_fcf = clamp(55.0 + fcf_yield_pct * 7.5, 20.0, 95.0)
+        else:
+            s_fcf = 72.0
+        pillar_scores.append(s_fcf)
+
+    # 3. Growth (Revenue & Earnings YoY)
+    growth_vals = [v for v in (revenue_growth_yoy_pct, net_income_growth_yoy_pct) if v is not None]
+    if growth_vals:
+        avg_g = sum(growth_vals) / len(growth_vals)
+        if avg_g >= 20.0:
+            s_g = 95.0
+        elif avg_g >= 10.0:
+            s_g = 75.0 + (avg_g - 10.0) * 2.0
+        elif avg_g >= 0.0:
+            s_g = 45.0 + avg_g * 3.0
+        else:
+            s_g = clamp(45.0 + avg_g * 2.0, 10.0, 45.0)
+        pillar_scores.append(clamp(s_g))
+
+    # 4. Balance Sheet Fortress (D/E & Cash/Debt)
+    if debt_to_equity is not None or cash_to_debt is not None:
+        bs_parts: list[float] = []
+        if debt_to_equity is not None:
+            if debt_to_equity <= 0.5:
+                bs_parts.append(92.0)
+            elif debt_to_equity <= 1.2:
+                bs_parts.append(75.0)
+            elif debt_to_equity <= 2.0:
+                bs_parts.append(50.0)
+            else:
+                bs_parts.append(22.0)
+        if cash_to_debt is not None:
+            if cash_to_debt >= 1.5:
+                bs_parts.append(95.0)
+            elif cash_to_debt >= 0.8:
+                bs_parts.append(78.0)
+            elif cash_to_debt >= 0.35:
+                bs_parts.append(55.0)
+            else:
+                bs_parts.append(30.0)
+        pillar_scores.append(sum(bs_parts) / len(bs_parts))
+
+    completeness = int(round((len(pillar_scores) / 4.0) * 100))
+    confidence: Literal["HIGH", "MEDIUM", "LOW"] = (
+        "HIGH" if completeness >= 75 else ("MEDIUM" if completeness == 50 else "LOW")
+    )
+    quality = round(sum(pillar_scores) / len(pillar_scores), 1) if pillar_scores else None
+
+    warning: str | None = None
+    if quality is not None:
+        composite = round(0.55 * quality + 0.45 * safety, 1)
+    else:
+        composite = round(min(50.0, safety), 1)
+
+    if completeness <= 50:
+        if composite > 55.0:
+            composite = 55.0
+        warning = (
+            f"数据完整度偏低（{completeness}%，核心质量指标缺失 ≥2 项），"
+            "已触发置信度封顶（上限 55 分），暂不给出高评级。"
+        )
+    elif quality is not None and quality < 50.0:
+        if composite > 59.0:
+            composite = 59.0
+        warning = (
+            f"疑似价值陷阱（质量分 {quality:.1f} < 50）："
+            "估值虽偏低但基本面质量偏弱，谨防接飞刀。"
+        )
+
+    return thermometer.model_copy(
+        update={
+            "valuation_safety_score": safety,
+            "quality_score": quality,
+            "composite_score": round(clamp(composite, 0.0, 100.0), 1),
+            "data_completeness_pct": completeness,
+            "confidence_level": confidence,
+            "value_trap_warning": warning,
+        }
+    )
+
+
+def enrich_etf_2d_score(
+    thermometer: ValuationThermometer,
+    *,
+    expense_ratio_pct: float | None,
+    cagr_3y_pct: float | None,
+    max_drawdown_3y_pct: float | None,
+    top_10_weight_pct: float | None,
+) -> ValuationThermometer:
+    """Attach 2D Quality x Valuation Safety composite score for ETFs."""
+    safety = round(clamp(100.0 - thermometer.score, 0.0, 100.0), 1)
+    pillar_scores: list[float] = []
+
+    if expense_ratio_pct is not None:
+        if expense_ratio_pct <= 0.10:
+            pillar_scores.append(95.0)
+        elif expense_ratio_pct <= 0.20:
+            pillar_scores.append(85.0)
+        elif expense_ratio_pct <= 0.45:
+            pillar_scores.append(65.0)
+        else:
+            pillar_scores.append(35.0)
+
+    if cagr_3y_pct is not None:
+        pillar_scores.append(clamp(50.0 + cagr_3y_pct * 2.5, 15.0, 95.0))
+
+    if max_drawdown_3y_pct is not None:
+        pillar_scores.append(clamp(100.0 - max_drawdown_3y_pct * 1.4, 20.0, 95.0))
+
+    if top_10_weight_pct is not None:
+        pillar_scores.append(90.0 if top_10_weight_pct <= 35 else (75.0 if top_10_weight_pct <= 55 else 55.0))
+
+    completeness = int(round((len(pillar_scores) / 4.0) * 100))
+    confidence: Literal["HIGH", "MEDIUM", "LOW"] = (
+        "HIGH" if completeness >= 75 else ("MEDIUM" if completeness == 50 else "LOW")
+    )
+    quality = round(sum(pillar_scores) / len(pillar_scores), 1) if pillar_scores else None
+    composite = round(0.55 * quality + 0.45 * safety, 1) if quality is not None else round(min(55.0, safety), 1)
+
+    warning: str | None = None
+    if completeness <= 25:
+        composite = min(composite, 55.0)
+        warning = f"ETF 核心指标完整度较低（{completeness}%），已触发置信度封顶。"
+    elif quality is not None and quality < 50.0:
+        composite = min(composite, 59.0)
+        warning = f"ETF 质量分偏低（{quality:.1f} < 50），请注意费用、回撤或长期收益偏弱风险。"
+
+    return thermometer.model_copy(
+        update={
+            "valuation_safety_score": safety,
+            "quality_score": quality,
+            "composite_score": round(clamp(composite, 0.0, 100.0), 1),
+            "data_completeness_pct": completeness,
+            "confidence_level": confidence,
+            "value_trap_warning": warning,
+        }
     )
 
 

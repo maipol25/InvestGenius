@@ -598,7 +598,8 @@ class GraphNodes:
             "4. Include 3 Bull Case points ('Why hold long-term') and 3 Bear Case points ('How you could lose money').\n"
             "5. In cross_verification_notes, explicitly check whether recent news hype contradicts the deterministic financials (or confirms them), "
             "and highlight any official SEC EDGAR filings (10-K, 10-Q, 8-K, SC 13D/G, Form 4 insider transactions) present in RAW_NEWS_ITEMS.\n"
-            "6. In card_analogies, provide a 1-line everyday analogy for each key in CARD_KEYS."
+            "6. In card_analogies, provide a 1-line everyday analogy for each key in CARD_KEYS.\n"
+            "7. SCORE NAMING: In verdict_summary, ALWAYS quote `composite_score` (综合研判分, 0-100, higher = better), `quality_score` (质量分), and `valuation_safety_score` (估值安全分) from RAW_FUNDAMENTALS.valuation_thermometer. NEVER quote the inverted raw `score` as '温度计得分'. If `value_trap_warning` is present or `price_position_3y_pct` < 25%, explicitly explain WHY the stock dropped so much (temporary mispricing vs. deteriorating fundamentals / value trap)."
         )
 
         compact_news = [

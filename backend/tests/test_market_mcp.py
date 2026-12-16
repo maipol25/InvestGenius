@@ -143,3 +143,58 @@ def test_expense_ratio_and_dividend_yield_extractors():
     # dividendRate / price is unambiguous
     assert _extract_dividend_yield_pct({"dividendRate": 2.0}, current_price=100.0) == 2.0
     assert _extract_dividend_yield_pct({"trailingAnnualDividendYield": 0.0135}, current_price=100.0) == 1.35
+
+
+def test_2d_anti_value_trap_and_missing_data_confidence_cap() -> None:
+    from app.schemas.market import ValuationThermometer
+    from mcp_servers.market_data_mcp.calculators import enrich_equity_2d_score
+
+    # Case 1: Cheap stock (heat 13.3 -> safety 86.7) with 3 of 4 core metrics missing (like 6862.HK)
+    cheap_th = ValuationThermometer(score=13.3, zone="COOL", asset_type="EQUITY")
+    capped_missing = enrich_equity_2d_score(
+        cheap_th,
+        roe_pct=None,
+        free_cash_flow=3.9e9,
+        fcf_yield_pct=6.98,
+        revenue_growth_yoy_pct=None,
+        net_income_growth_yoy_pct=None,
+        debt_to_equity=None,
+        cash_to_debt=None,
+    )
+    assert capped_missing.data_completeness_pct == 25
+    assert capped_missing.confidence_level == "LOW"
+    assert capped_missing.composite_score is not None and capped_missing.composite_score <= 55.0
+    assert capped_missing.value_trap_warning is not None
+
+    # Case 2: Cheap stock with full data but terrible fundamentals -> Value Trap cap (<= 59)
+    value_trap = enrich_equity_2d_score(
+        cheap_th,
+        roe_pct=2.0,
+        free_cash_flow=-5e8,
+        fcf_yield_pct=-3.0,
+        revenue_growth_yoy_pct=-12.0,
+        net_income_growth_yoy_pct=-25.0,
+        debt_to_equity=3.2,
+        cash_to_debt=0.15,
+    )
+    assert value_trap.data_completeness_pct == 100
+    assert value_trap.quality_score is not None and value_trap.quality_score < 50.0
+    assert value_trap.composite_score is not None and value_trap.composite_score <= 59.0
+    assert value_trap.value_trap_warning is not None
+
+    # Case 3: High-quality compounder at fair price -> strong uncapped composite score
+    fair_th = ValuationThermometer(score=45.0, zone="FAIR", asset_type="EQUITY")
+    compounder = enrich_equity_2d_score(
+        fair_th,
+        roe_pct=32.0,
+        free_cash_flow=80e9,
+        fcf_yield_pct=4.5,
+        revenue_growth_yoy_pct=15.0,
+        net_income_growth_yoy_pct=18.0,
+        debt_to_equity=0.4,
+        cash_to_debt=1.8,
+    )
+    assert compounder.data_completeness_pct == 100
+    assert compounder.value_trap_warning is None
+    assert compounder.composite_score is not None and compounder.composite_score >= 70.0
+

@@ -49,6 +49,12 @@ export interface ValuationThermometer {
   asset_type: AssetType;
   breakdown: ThermometerBreakdownItem[];
   missing_components: string[];
+  valuation_safety_score?: number | null;
+  quality_score?: number | null;
+  composite_score?: number | null;
+  data_completeness_pct?: number;
+  confidence_level?: "HIGH" | "MEDIUM" | "LOW";
+  value_trap_warning?: string | null;
 }
 
 export interface TopHolding {
