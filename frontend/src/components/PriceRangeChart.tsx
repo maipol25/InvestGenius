@@ -20,7 +20,7 @@ interface Props {
   lang: Language;
 }
 
-type RangeKey = "1m" | "6m" | "1y" | "3y" | "5y" | "10y";
+type RangeKey = "1m" | "6m" | "1y" | "3y" | "5y" | "10y" | "max";
 type GranularityKey = "day" | "week" | "month" | "year";
 
 const RANGES: Array<{ key: RangeKey; zh: string; en: string }> = [
@@ -30,6 +30,7 @@ const RANGES: Array<{ key: RangeKey; zh: string; en: string }> = [
   { key: "3y", zh: "近3年", en: "3Y" },
   { key: "5y", zh: "近5年", en: "5Y" },
   { key: "10y", zh: "近10年", en: "10Y" },
+  { key: "max", zh: "上市以来", en: "ALL" },
 ];
 
 const GRANULARITIES: Array<{ key: GranularityKey; zh: string; en: string }> = [
@@ -116,8 +117,8 @@ export const PriceRangeChart: React.FC<Props> = ({ report, lang }) => {
           </div>
           <p className="text-xs text-slate-400">
             {isZh
-              ? `共 ${points.length} 个数据点 · 支持切换近 1 月至近 10 年及日/周/月/年粒度`
-              : `${points.length} data points · Filter up to 10Y by Day / Week / Month / Year`}
+              ? `共 ${points.length} 个数据点 · 前复权（已处理拆股）· 支持近1月至上市以来及日/周/月/年`
+              : `${points.length} pts · Split-adjusted · Filter 1M to IPO (ALL) by D / W / M / Y`}
           </p>
         </div>
 
@@ -132,6 +133,8 @@ export const PriceRangeChart: React.FC<Props> = ({ report, lang }) => {
                   setRange(r.key);
                   if (r.key === "1m" && (granularity === "month" || granularity === "year")) {
                     setGranularity("day");
+                  } else if (r.key === "max" && granularity === "day") {
+                    setGranularity("month");
                   }
                 }}
                 className={`rounded-lg px-2 py-1 text-[11px] font-bold transition ${

@@ -444,10 +444,10 @@ async def get_usd_hkd_rate() -> dict[str, Any]:
 @router.get("/history/{ticker}")
 async def get_filtered_history(
     ticker: str,
-    range: Literal["1m", "6m", "1y", "3y", "5y", "10y"] = Query(default="3y"),
+    range: Literal["1m", "6m", "1y", "3y", "5y", "10y", "max"] = Query(default="3y"),
     granularity: Literal["day", "week", "month", "year"] = Query(default="week"),
 ) -> dict[str, Any]:
-    """Return historical price series up to 10 years, resampled by day/week/month/year."""
+    """Return split-adjusted historical price series since IPO (max), resampled by day/week/month/year."""
     from mcp_servers.market_data_mcp.server import fetch_price_history_filtered
 
     return await asyncio.to_thread(

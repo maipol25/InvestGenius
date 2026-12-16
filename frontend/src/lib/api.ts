@@ -136,7 +136,7 @@ export async function fetchUsdHkdRate(): Promise<number> {
 
 export interface FilteredHistoryResponse {
   ticker: string;
-  range: "1m" | "6m" | "1y" | "3y" | "5y" | "10y";
+  range: "1m" | "6m" | "1y" | "3y" | "5y" | "10y" | "max";
   granularity: "day" | "week" | "month" | "year";
   high: number | null;
   low: number | null;
@@ -152,7 +152,7 @@ export interface FilteredHistoryResponse {
 
 export async function fetchFilteredHistory(
   ticker: string,
-  range: "1m" | "6m" | "1y" | "3y" | "5y" | "10y",
+  range: "1m" | "6m" | "1y" | "3y" | "5y" | "10y" | "max",
   granularity: "day" | "week" | "month" | "year"
 ): Promise<FilteredHistoryResponse> {
   const res = await fetch(

@@ -244,8 +244,34 @@ def _fetch_tencent_info_fallback(norm: str) -> dict[str, Any]:
         return {}
 
 
+def _adjust_unadjusted_splits(df: pd.DataFrame) -> pd.DataFrame:
+    """Detect and forward-adjust unadjusted stock-split cliffs (e.g. NVDA 4:1, 10:1) on fallback feeds."""
+    if df is None or len(df) < 3 or "Close" not in df.columns:
+        return df
+    out = df.copy()
+    closes = out["Close"].astype(float).tolist()
+    common_ratios = (2, 3, 4, 5, 7, 10, 20)
+    # Scan backwards so cumulative splits compound cleanly
+    for i in range(len(closes) - 1, 0, -1):
+        prev_c = closes[i - 1]
+        curr_c = closes[i]
+        if prev_c <= 0 or curr_c <= 0:
+            continue
+        ratio = prev_c / curr_c
+        if ratio < 1.85:
+            continue
+        matched = next((r for r in common_ratios if abs(ratio - r) / r <= 0.14), None)
+        if matched is not None:
+            for col in ("Close", "High", "Low", "Open"):
+                if col in out.columns:
+                    out.iloc[:i, out.columns.get_loc(col)] = out.iloc[:i, out.columns.get_loc(col)] / float(matched)
+            for j in range(i):
+                closes[j] /= float(matched)
+    return out
+
+
 def _fetch_tencent_history_fallback(norm: str, period: str = "3y") -> pd.DataFrame:
-    """Fetch historical price data (up to 10Y) from Tencent Finance when Yahoo rate-limits a cloud IP."""
+    """Fetch historical price data (up to IPO/max) from Tencent Finance when Yahoo chart API fails."""
     info = _YF_INFO_CACHE.get(norm, (0.0, {}))[1]
     full_code = info.get("_tencent_full_code")
     if not full_code:
@@ -253,7 +279,7 @@ def _fetch_tencent_history_fallback(norm: str, period: str = "3y") -> pd.DataFra
         full_code = fb.get("_tencent_full_code") or _to_tencent_base_code(norm)
     if not full_code:
         return pd.DataFrame()
-    ktype = "day" if period in {"1mo", "3mo", "6mo", "1y"} else "week"
+    ktype = "day" if period in {"1mo", "3mo", "6mo", "1y"} else ("month" if period == "max" else "week")
     count_map = {
         "1mo": 30,
         "3mo": 90,
@@ -262,12 +288,14 @@ def _fetch_tencent_history_fallback(norm: str, period: str = "3y") -> pd.DataFra
         "3y": 160,
         "5y": 265,
         "10y": 525,
+        "max": 480,
     }
     bars = count_map.get(period, 160)
     try:
         url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={full_code},{ktype},,,{bars},qfq"
         data = httpx.get(url, timeout=6.0).json()
         node = (data.get("data") or {}).get(full_code) or {}
+        used_qfq = f"qfq{ktype}" in node and bool(node.get(f"qfq{ktype}"))
         rows = node.get(f"qfq{ktype}") or node.get(ktype) or []
         if not rows:
             return pd.DataFrame()
@@ -288,7 +316,11 @@ def _fetch_tencent_history_fallback(norm: str, period: str = "3y") -> pd.DataFra
         if not dates:
             return pd.DataFrame()
         idx = pd.to_datetime(dates)
-        return pd.DataFrame({"Close": closes, "High": highs, "Low": lows}, index=idx)
+        df = pd.DataFrame({"Close": closes, "High": highs, "Low": lows}, index=idx)
+        # Tencent US klines lack qfq forward-adjustment; auto-fix split cliffs (e.g. NVDA 4:1, 10:1)
+        if not used_qfq:
+            df = _adjust_unadjusted_splits(df)
+        return df
     except Exception as exc:
         logger.debug("Tencent history fallback failed for %s: %s", norm, exc)
         return pd.DataFrame()
@@ -326,9 +358,8 @@ def _get_ticker_info_cached(norm: str) -> dict[str, Any]:
         return {}
 
 
-def _get_ticker_history_cached(norm: str, period: str = "3y") -> pd.DataFrame:
-    global _YF_COOLDOWN_UNTIL
-    key = (norm, period)
+def _get_ticker_history_cached(norm: str, period: str = "3y", interval: str = "1d") -> pd.DataFrame:
+    key = (norm, f"{period}:{interval}")
     now = time.time()
     cached = _YF_HIST_CACHE.get(key)
     if cached and (now - cached[0]) < _YF_CACHE_TTL_SEC:
@@ -339,17 +370,14 @@ def _get_ticker_history_cached(norm: str, period: str = "3y") -> pd.DataFrame:
         cached = _YF_HIST_CACHE.get(key)
         if cached and (now - cached[0]) < _YF_CACHE_TTL_SEC:
             return cached[1]
-        if now >= _YF_COOLDOWN_UNTIL:
-            try:
-                hist = yf.Ticker(norm).history(period=period, interval="1d")
-                if hist is not None and not hist.empty:
-                    _YF_HIST_CACHE[key] = (time.time(), hist)
-                    return hist
-            except Exception as exc:
-                if _is_rate_limit_exc(exc):
-                    _YF_COOLDOWN_UNTIL = time.time() + 45.0
-                else:
-                    logger.debug("yfinance history failed for %s: %s", norm, exc)
+        # Always try Yahoo Finance chart API first (split-adjusted auto_adjust=True, separate quota from .info)
+        try:
+            hist = yf.Ticker(norm).history(period=period, interval=interval, auto_adjust=True)
+            if hist is not None and not hist.empty:
+                _YF_HIST_CACHE[key] = (time.time(), hist)
+                return hist
+        except Exception as exc:
+            logger.debug("yfinance history failed for %s (%s/%s): %s", norm, period, interval, exc)
         fb_hist = _fetch_tencent_history_fallback(norm, period=period)
         if not fb_hist.empty:
             _YF_HIST_CACHE[key] = (time.time() - (_YF_CACHE_TTL_SEC - 120.0), fb_hist)
@@ -746,9 +774,15 @@ def fetch_price_history_filtered(
         "3y": "3y",
         "5y": "5y",
         "10y": "10y",
+        "max": "max",
     }
     yf_period = period_map.get(range_key, "3y")
-    hist = _get_ticker_history_cached(norm, period=yf_period)
+    yf_interval = (
+        "1mo"
+        if (yf_period == "max" and granularity in {"month", "year"})
+        else ("1wk" if (yf_period in {"10y", "max"} and granularity == "week") else "1d")
+    )
+    hist = _get_ticker_history_cached(norm, period=yf_period, interval=yf_interval)
     if hist is None or hist.empty or "Close" not in hist.columns:
         return {
             "ticker": norm,
