@@ -2,11 +2,11 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   Bot,
   Check,
+  ChevronDown,
   Copy,
+  GripHorizontal,
   Loader2,
-  Maximize2,
   MessageSquare,
-  Minimize2,
   Send,
   Sparkles,
   Trash2,
@@ -16,6 +16,7 @@ import { AnalysisReport, ChatMessage, Language } from "../types/report";
 import { t } from "../i18n/translations";
 import { sendResearchChat } from "../lib/api";
 import { MarkdownRenderer } from "./MarkdownRenderer";
+import { FloatingWindow } from "./FloatingWindow";
 
 interface Props {
   lang: Language;
@@ -31,7 +32,6 @@ export const ResearchChatbot: React.FC<Props> = ({
   passcode,
 }) => {
   const [open, setOpen] = useState(false);
-  const [expanded, setExpanded] = useState(false);
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isSending, setIsSending] = useState(false);
@@ -101,75 +101,87 @@ export const ResearchChatbot: React.FC<Props> = ({
     t(lang, "copilotAsk3"),
   ];
 
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  const initW = Math.min(440, Math.max(340, vw - 40));
+  const initH = Math.min(540, Math.max(340, vh - 120));
+
   return (
     <>
-      {/* Floating Launcher Button */}
-      {!open && (
-        <button
-          type="button"
-          onClick={() => setOpen(true)}
-          className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-cyan-500 to-emerald-500 px-4 py-3 text-xs font-extrabold text-slate-950 shadow-[0_0_25px_rgba(6,182,212,0.45)] transition hover:scale-105"
-        >
-          <MessageSquare className="h-4 w-4" />
-          <span>{t(lang, "copilotTitle")}</span>
-        </button>
-      )}
+      {/* Persistent Floating Launcher Button (never covered; click again to minimize) */}
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className={`fixed bottom-5 right-5 z-50 inline-flex items-center gap-2 rounded-full px-4 py-3 text-xs font-extrabold shadow-[0_0_25px_rgba(6,182,212,0.45)] transition hover:scale-105 ${
+          open
+            ? "bg-slate-800 text-cyan-300 ring-2 ring-cyan-400/70"
+            : "bg-gradient-to-r from-cyan-500 to-emerald-500 text-slate-950"
+        }`}
+      >
+        {open ? <ChevronDown className="h-4 w-4" /> : <MessageSquare className="h-4 w-4" />}
+        <span>{open ? (lang === "zh" ? "收起 AI 助手" : "Minimize Copilot") : t(lang, "copilotTitle")}</span>
+      </button>
 
-      {/* Slide-up / Floating Chat Terminal */}
+      {/* Draggable & Resizable Floating Chat Terminal positioned above the launcher button */}
       {open && (
-        <div
-          className={`fixed bottom-5 right-5 z-50 flex flex-col overflow-hidden rounded-2xl border border-cyan-500/35 bg-slate-950/95 shadow-[0_0_40px_rgba(0,0,0,0.75)] backdrop-blur-xl transition-all ${
-            expanded
-              ? "h-[min(680px,calc(100vh-3rem))] w-[min(620px,calc(100vw-2rem))]"
-              : "h-[540px] w-[min(440px,calc(100vw-2rem))]"
-          }`}
-        >
-          {/* Header */}
-          <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/90 px-4 py-3">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-400 ring-1 ring-cyan-500/30">
-                <Bot className="h-4 w-4" />
-              </div>
-              <div>
-                <div className="flex items-center gap-1.5 text-xs font-bold text-white">
-                  {t(lang, "copilotTitle")}
-                  {activeReport && (
-                    <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
-                      {activeReport.ticker}
-                    </span>
-                  )}
+        <FloatingWindow
+          initialRect={{
+            x: Math.max(20, vw - initW - 20),
+            y: Math.max(20, vh - initH - 76),
+            width: initW,
+            height: initH,
+          }}
+          minWidth={320}
+          minHeight={300}
+          zIndex={46}
+          className="border border-cyan-500/35 bg-slate-950/95 shadow-[0_0_40px_rgba(0,0,0,0.45)] backdrop-blur-xl"
+          renderHeader={(dragProps) => (
+            <div
+              {...dragProps}
+              className="flex cursor-move select-none items-center justify-between border-b border-slate-800 bg-slate-900/95 px-4 py-3"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-400 ring-1 ring-cyan-500/30">
+                  <Bot className="h-4 w-4" />
                 </div>
-                <div className="text-[10px] text-slate-400">{t(lang, "copilotSubtitle")}</div>
+                <div>
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                    {t(lang, "copilotTitle")}
+                    {activeReport && (
+                      <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 font-mono text-[10px] text-cyan-500">
+                        {activeReport.ticker}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    {lang === "zh" ? "拖动标题栏移动 · 边缘拉动调大小" : "Drag header to move · Drag edges to resize"}
+                  </div>
+                </div>
               </div>
-            </div>
-            <div className="flex items-center gap-1">
-              {messages.length > 0 && (
+              <div className="flex items-center gap-1">
+                <GripHorizontal className="mr-0.5 h-3.5 w-3.5 text-slate-500" />
+                {messages.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setMessages([])}
+                    title={lang === "zh" ? "清空对话" : "Clear chat"}
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-rose-300"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => setMessages([])}
-                  title={lang === "zh" ? "清空对话" : "Clear chat"}
-                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-rose-300"
+                  onClick={() => setOpen(false)}
+                  title={lang === "zh" ? "收起窗口" : "Minimize"}
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
+                  <X className="h-4 w-4" />
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setExpanded((v) => !v)}
-                title={expanded ? (lang === "zh" ? "收窄窗口" : "Compact view") : lang === "zh" ? "展开宽屏" : "Expand view"}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-              >
-                {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              </div>
             </div>
-          </div>
+          )}
+        >
 
           {/* Messages */}
           <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto p-4">
@@ -271,7 +283,7 @@ export const ResearchChatbot: React.FC<Props> = ({
               <Send className="h-3.5 w-3.5" />
             </button>
           </form>
-        </div>
+        </FloatingWindow>
       )}
     </>
   );
