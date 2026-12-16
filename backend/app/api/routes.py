@@ -104,18 +104,18 @@ def _build_cached_nodes() -> GraphNodes:
         return res
 
     def cached_equity(ticker: str, max_fair_pe: float = 28.0) -> EquityFundamentals:
-        key = f"equity:{ticker.strip().upper()}:{max_fair_pe:.1f}"
+        key = f"equity_v2:{ticker.strip().upper()}:{max_fair_pe:.1f}"
         cached = _run_coro_sync(get_cached_payload(key))
         if cached:
             return EquityFundamentals.model_validate(cached)
         res = fetch_equity_fundamentals(ticker, max_fair_pe=max_fair_pe)
         # If key financials are missing (e.g. temporary Yahoo 429 fallback), cache only 5m instead of 6h
-        ttl = 300 if (res.roe_pct is None and res.free_cash_flow is None and res.debt_to_equity is None) else MARKET_CACHE_TTL_SECONDS
+        ttl = 300 if res.valuation_thermometer.data_completeness_pct <= 50 else MARKET_CACHE_TTL_SECONDS
         _run_coro_sync(set_cached_payload(key, res.model_dump(mode="json"), ttl))
         return res
 
     def cached_etf(ticker: str) -> EtfFundamentals:
-        key = f"etf:{ticker.strip().upper()}"
+        key = f"etf_v2:{ticker.strip().upper()}"
         cached = _run_coro_sync(get_cached_payload(key))
         if cached:
             return EtfFundamentals.model_validate(cached)

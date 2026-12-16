@@ -24,6 +24,16 @@ class ThermometerBreakdownItem(BaseModel):
     detail: str
 
 
+QuadrantCode = Literal[
+    "GOLDEN_ZONE",
+    "QUALITY_EXPENSIVE",
+    "VALUE_CASH_COW",
+    "VALUE_TRAP",
+    "LOW_CONFIDENCE",
+    "BALANCED",
+]
+
+
 class ValuationThermometer(BaseModel):
     score: float = Field(..., ge=0.0, le=100.0)
     zone: ThermometerZone
@@ -34,8 +44,9 @@ class ValuationThermometer(BaseModel):
     valuation_safety_score: float | None = Field(default=None, ge=0.0, le=100.0)
     quality_score: float | None = Field(default=None, ge=0.0, le=100.0)
     composite_score: float | None = Field(default=None, ge=0.0, le=100.0)
-    data_completeness_pct: int = Field(default=100, ge=0, le=100)
-    confidence_level: Literal["HIGH", "MEDIUM", "LOW"] = "HIGH"
+    data_completeness_pct: int = Field(default=0, ge=0, le=100)
+    confidence_level: Literal["HIGH", "MEDIUM", "LOW"] = "LOW"
+    quadrant: QuadrantCode = "BALANCED"
     value_trap_warning: str | None = None
 
 

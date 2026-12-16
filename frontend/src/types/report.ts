@@ -43,6 +43,14 @@ export interface ThermometerBreakdownItem {
   detail: string;
 }
 
+export type QuadrantCode =
+  | "GOLDEN_ZONE"
+  | "QUALITY_EXPENSIVE"
+  | "VALUE_CASH_COW"
+  | "VALUE_TRAP"
+  | "LOW_CONFIDENCE"
+  | "BALANCED";
+
 export interface ValuationThermometer {
   score: number;
   zone: ThermometerZone;
@@ -54,6 +62,7 @@ export interface ValuationThermometer {
   composite_score?: number | null;
   data_completeness_pct?: number;
   confidence_level?: "HIGH" | "MEDIUM" | "LOW";
+  quadrant?: QuadrantCode;
   value_trap_warning?: string | null;
 }
 

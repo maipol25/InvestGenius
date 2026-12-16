@@ -39,52 +39,115 @@ export const ValuationThermometer: React.FC<Props> = ({
       ? th.valuation_safety_score
       : Number((100 - rawTemp).toFixed(1));
   const qualityScore = th.quality_score ?? null;
-  const score =
+  const completeness =
+    th.data_completeness_pct !== undefined && th.data_completeness_pct !== null
+      ? th.data_completeness_pct
+      : qualityScore === null
+      ? 0
+      : 100;
+  const isLowConfidence = qualityScore === null || completeness <= 50;
+  const rawComposite =
     th.composite_score !== undefined && th.composite_score !== null
-      ? Math.max(0, Math.min(100, th.composite_score))
-      : Math.max(0, Math.min(100, safetyScore));
-  const completeness = th.data_completeness_pct ?? 100;
-  const valueTrapWarning = th.value_trap_warning ?? null;
+      ? th.composite_score
+      : isLowConfidence
+      ? Math.min(55, safetyScore)
+      : safetyScore;
+  const score = Math.max(0, Math.min(100, isLowConfidence ? Math.min(55, rawComposite) : rawComposite));
+  const valueTrapWarning =
+    th.value_trap_warning ??
+    (isLowConfidence
+      ? lang === "zh"
+        ? `数据完整度偏低（${completeness}%），已触发置信度封顶（上限 55 分）。`
+        : `Low data completeness (${completeness}%), composite score capped at 55.`
+      : null);
+
+  const quadrant =
+    th.quadrant ??
+    (isLowConfidence
+      ? "LOW_CONFIDENCE"
+      : qualityScore !== null && qualityScore >= 75 && safetyScore >= 65
+      ? "GOLDEN_ZONE"
+      : qualityScore !== null && qualityScore >= 75 && safetyScore < 65
+      ? "QUALITY_EXPENSIVE"
+      : qualityScore !== null && qualityScore >= 55 && safetyScore >= 70
+      ? "VALUE_CASH_COW"
+      : qualityScore !== null && qualityScore < 55 && safetyScore >= 70
+      ? "VALUE_TRAP"
+      : "BALANCED");
+
+  const quadrantMeta: Record<
+    string,
+    { labelZh: string; labelEn: string; pill: string }
+  > = {
+    GOLDEN_ZONE: {
+      labelZh: "黄金击球区 · 好公司+好价格",
+      labelEn: "Golden Zone · Quality + Value",
+      pill: "bg-emerald-500/15 text-emerald-500 ring-1 ring-emerald-500/40",
+    },
+    QUALITY_EXPENSIVE: {
+      labelZh: "好公司偏贵 · 放自选等回调",
+      labelEn: "Quality but Rich · Wait for Pullback",
+      pill: "bg-amber-500/15 text-amber-500 ring-1 ring-amber-500/40",
+    },
+    VALUE_CASH_COW: {
+      labelZh: "低估现金牛 / 转型观察",
+      labelEn: "Undervalued Cash Cow / Watch",
+      pill: "bg-sky-500/15 text-sky-500 ring-1 ring-sky-500/40",
+    },
+    VALUE_TRAP: {
+      labelZh: "高危价值陷阱 · 谨防接飞刀",
+      labelEn: "Value Trap Risk · Caution",
+      pill: "bg-rose-500/15 text-rose-500 ring-1 ring-rose-500/40",
+    },
+    LOW_CONFIDENCE: {
+      labelZh: "数据待核实 · 置信度封顶",
+      labelEn: "Low Confidence · Capped",
+      pill: "bg-amber-500/15 text-amber-500 ring-1 ring-amber-500/40",
+    },
+    BALANCED: {
+      labelZh: "中性均衡区 · 分批观察",
+      labelEn: "Balanced · Neutral Watch",
+      pill: "bg-slate-500/15 text-slate-400 ring-1 ring-slate-500/30",
+    },
+  };
+  const qMeta = quadrantMeta[quadrant] ?? quadrantMeta.BALANCED;
+
   const displayPrice = liveQuote?.price ?? report.current_price;
   const dayChange = liveQuote?.change ?? null;
   const dayPct = liveQuote?.change_pct ?? null;
 
   const effectiveZone =
-    valueTrapWarning || score < 65
-      ? score < 35
-        ? "HOT"
-        : "FAIR"
-      : "COOL";
+    quadrant === "VALUE_TRAP" || score < 35
+      ? "HOT"
+      : quadrant === "GOLDEN_ZONE" || (quadrant === "VALUE_CASH_COW" && score >= 65)
+      ? "COOL"
+      : "FAIR";
 
   const zoneMeta =
     effectiveZone === "COOL"
       ? {
           colorText: "text-emerald-400",
           bgSoft: "bg-emerald-950/40 border-emerald-500/30",
-          badgeBg: "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30",
-          badgeText: t(lang, "scoreBadgeBuy"),
-          label: t(lang, "zoneCool"),
+          badgeBg: qMeta.pill,
+          badgeText: lang === "zh" ? qMeta.labelZh : qMeta.labelEn,
+          label: valueTrapWarning ?? t(lang, "zoneCool"),
           Icon: Award,
         }
       : effectiveZone === "HOT"
       ? {
           colorText: "text-rose-400",
           bgSoft: "bg-rose-950/40 border-rose-500/30",
-          badgeBg: "bg-rose-500/15 text-rose-300 ring-1 ring-rose-500/30",
-          badgeText: t(lang, "scoreBadgeCaution"),
-          label: t(lang, "zoneHot"),
+          badgeBg: qMeta.pill,
+          badgeText: lang === "zh" ? qMeta.labelZh : qMeta.labelEn,
+          label: valueTrapWarning ?? t(lang, "zoneHot"),
           Icon: AlertTriangle,
         }
       : {
           colorText: "text-amber-400",
           bgSoft: "bg-amber-950/35 border-amber-500/30",
-          badgeBg: "bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30",
-          badgeText: valueTrapWarning
-            ? lang === "zh"
-              ? "需核实 / 封顶"
-              : "CAPPED"
-            : t(lang, "scoreBadgeNeutral"),
-          label: valueTrapWarning ? valueTrapWarning : t(lang, "zoneFair"),
+          badgeBg: qMeta.pill,
+          badgeText: lang === "zh" ? qMeta.labelZh : qMeta.labelEn,
+          label: valueTrapWarning ?? t(lang, "zoneFair"),
           Icon: valueTrapWarning ? AlertTriangle : Gauge,
         };
 

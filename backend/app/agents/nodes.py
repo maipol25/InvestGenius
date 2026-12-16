@@ -599,7 +599,10 @@ class GraphNodes:
             "5. In cross_verification_notes, explicitly check whether recent news hype contradicts the deterministic financials (or confirms them), "
             "and highlight any official SEC EDGAR filings (10-K, 10-Q, 8-K, SC 13D/G, Form 4 insider transactions) present in RAW_NEWS_ITEMS.\n"
             "6. In card_analogies, provide a 1-line everyday analogy for each key in CARD_KEYS.\n"
-            "7. SCORE NAMING: In verdict_summary, ALWAYS quote `composite_score` (综合研判分, 0-100, higher = better), `quality_score` (质量分), and `valuation_safety_score` (估值安全分) from RAW_FUNDAMENTALS.valuation_thermometer. NEVER quote the inverted raw `score` as '温度计得分'. If `value_trap_warning` is present or `price_position_3y_pct` < 25%, explicitly explain WHY the stock dropped so much (temporary mispricing vs. deteriorating fundamentals / value trap)."
+            "7. SCORE NAMING (CRITICAL): NEVER say '综合研判分 XX 分（越低越好）' or quote the raw `score` field as a composite score! "
+            "ALWAYS use `composite_score` (综合研判分, 0-100, HIGHER = BETTER), `quality_score` (公司质量分, HIGHER = BETTER), and `valuation_safety_score` (估值安全分, HIGHER = CHEAPER/SAFER). "
+            "If you mention the raw thermometer `score`, explicitly call it '估值热度' (越低越便宜). "
+            "If `value_trap_warning` is present or `price_position_3y_pct` < 25%, explicitly explain WHY the stock dropped (temporary mispricing vs. deteriorating growth / value trap)."
         )
 
         compact_news = [
