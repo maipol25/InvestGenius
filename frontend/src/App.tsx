@@ -56,6 +56,7 @@ import { PortfolioDashboard } from "./components/PortfolioDashboard";
 import { AppTheme, SettingsModal } from "./components/SettingsModal";
 import { LoginGate } from "./components/LoginGate";
 import { AnalysisReportModal } from "./components/AnalysisReportModal";
+import { NewsSummaryPanel } from "./components/NewsSummaryPanel";
 import {
   DEMO_CASH_HKD,
   DEMO_POSITIONS,
@@ -966,44 +967,13 @@ export default function App() {
                   </section>
 
                   {activeReport.news_items.length > 0 && (
-                    <section className="space-y-3">
-                      <div className="flex items-center gap-2">
-                        <Newspaper className="h-4 w-4 text-cyan-400" />
-                        <h2 className="text-sm font-bold uppercase tracking-wider text-slate-300">
-                          {t(lang, "latestNewsTitle")}
-                        </h2>
-                      </div>
-                      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                        {activeReport.news_items.slice(0, 6).map((item, idx) => (
-                          <a
-                            key={`${item.url}-${idx}`}
-                            href={item.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="vg-card flex flex-col justify-between p-4 transition hover:border-cyan-500/40"
-                          >
-                            <div>
-                              <div className="flex items-center justify-between text-[11px] text-slate-500">
-                                <span className="font-semibold text-cyan-400">{item.source}</span>
-                                <span className="font-mono">{item.published_at.slice(0, 10)}</span>
-                              </div>
-                              <h3 className="mt-1.5 text-sm font-semibold text-slate-100">
-                                {item.title}
-                              </h3>
-                              {item.snippet && (
-                                <p className="mt-1 line-clamp-2 text-xs text-slate-400">
-                                  {item.snippet}
-                                </p>
-                              )}
-                            </div>
-                            <div className="mt-2.5 inline-flex items-center gap-1 text-xs font-semibold text-cyan-400">
-                              {t(lang, "viewSource")}
-                              <ExternalLink className="h-3 w-3" />
-                            </div>
-                          </a>
-                        ))}
-                      </div>
-                    </section>
+                    <NewsSummaryPanel
+                      ticker={activeReport.ticker}
+                      name={activeReport.name}
+                      newsItems={activeReport.news_items}
+                      lang={lang}
+                      passcode={passcode}
+                    />
                   )}
                 </>
               ) : (
@@ -1016,6 +986,16 @@ export default function App() {
                   />
 
                   <RiskRadar events={activeReport.risk_radar} lang={lang} />
+
+                  {activeReport.news_items.length > 0 && (
+                    <NewsSummaryPanel
+                      ticker={activeReport.ticker}
+                      name={activeReport.name}
+                      newsItems={activeReport.news_items}
+                      lang={lang}
+                      passcode={passcode}
+                    />
+                  )}
 
                   <AgentTraceDrawer
                     report={activeReport}

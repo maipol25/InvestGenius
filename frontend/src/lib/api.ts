@@ -155,6 +155,60 @@ export async function fetchTickerSnapshot(
   return res.json();
 }
 
+export interface NewsPointSummary {
+  headline: string;
+  impact: "POSITIVE" | "NEUTRAL" | "NEGATIVE";
+  analysis: string;
+}
+
+export interface NewsSummaryResult {
+  overall_sentiment: "POSITIVE" | "NEUTRAL" | "NEGATIVE" | "MIXED";
+  sentiment_label: string;
+  summary: string;
+  key_points: NewsPointSummary[];
+  investment_advice: string;
+  model_used: string;
+  latency_ms: number;
+}
+
+export async function summarizeRecentNews(params: {
+  ticker: string;
+  name: string;
+  language: Language;
+  newsItems: Array<{
+    title: string;
+    source: string;
+    published_at: string;
+    snippet?: string | null;
+    url?: string;
+  }>;
+  bypassPasscode?: string;
+}): Promise<NewsSummaryResult> {
+  const res = await fetch("/api/news/summarize", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ticker: params.ticker,
+      name: params.name,
+      language: params.language,
+      news_items: params.newsItems,
+      bypass_passcode: params.bypassPasscode || undefined,
+    }),
+  });
+  if (!res.ok) {
+    let msg = `News summary failed (${res.status})`;
+    try {
+      const errData = await res.json();
+      if (errData?.detail) msg = String(errData.detail);
+    } catch {
+      // keep fallback
+    }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
 export async function sendResearchChat(params: {
   message: string;
   history: ChatMessage[];

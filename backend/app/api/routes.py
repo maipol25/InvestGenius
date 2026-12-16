@@ -567,6 +567,33 @@ class ChatResponse(BaseModel):
     latency_ms: int
 
 
+class NewsPointSummary(BaseModel):
+    headline: str
+    impact: Literal["POSITIVE", "NEUTRAL", "NEGATIVE"] = "NEUTRAL"
+    analysis: str
+
+
+class NewsSummaryPayload(BaseModel):
+    overall_sentiment: Literal["POSITIVE", "NEUTRAL", "NEGATIVE", "MIXED"] = "NEUTRAL"
+    sentiment_label: str
+    summary: str
+    key_points: list[NewsPointSummary] = Field(default_factory=list)
+    investment_advice: str
+
+
+class NewsSummarizeRequest(BaseModel):
+    ticker: str = Field(..., min_length=1, max_length=24)
+    name: str = ""
+    language: Literal["en", "zh"] = "zh"
+    news_items: list[dict[str, Any]] = Field(default_factory=list, max_length=12)
+    bypass_passcode: str | None = None
+
+
+class NewsSummarizeResponse(NewsSummaryPayload):
+    model_used: str
+    latency_ms: int
+
+
 def _search_tickers_sync(query: str) -> list[SearchResultItem]:
     q = query.strip()
     if not q:
@@ -936,3 +963,77 @@ async def research_chat(payload: ChatRequest, request: Request) -> ChatResponse:
     except Exception as exc:
         logger.exception("Chat endpoint failed")
         raise HTTPException(status_code=502, detail=f"AI Copilot temporarily unavailable: {exc}") from exc
+
+
+@router.post("/news/summarize", response_model=NewsSummarizeResponse)
+async def summarize_news(payload: NewsSummarizeRequest, request: Request) -> NewsSummarizeResponse:
+    """Summarize recent news items, evaluate positive/negative impact, and provide disciplined investment perspective."""
+    settings = get_settings()
+    client_ip = _extract_client_ip(request)
+    if not is_superuser_request(request, settings):
+        limit = max(settings.daily_rate_limit_per_ip * 5, 15)
+        allowed, used, _ = await check_and_increment_rate_limit(
+            f"news_sum:{client_ip}",
+            daily_limit=limit,
+            bypass_passcode=payload.bypass_passcode,
+            admin_passcode=settings.admin_passcode,
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Daily news summary limit reached ({used}/{limit}).",
+            )
+
+    if not payload.news_items:
+        raise HTTPException(status_code=400, detail="No news items provided to summarize.")
+
+    compact_news = [
+        {
+            "title": str(item.get("title") or "")[:180],
+            "source": str(item.get("source") or "")[:40],
+            "published_at": str(item.get("published_at") or "")[:10],
+            "snippet": str(item.get("snippet") or "")[:260],
+        }
+        for item in payload.news_items[:10]
+    ]
+
+    lang_instruction = (
+        "Respond strictly in concise Simplified Chinese (简体中文). "
+        "For sentiment_label use one of: '整体偏正面', '整体偏负面', '多空交织', '中性观望'."
+        if payload.language == "zh"
+        else "Respond strictly in concise English. "
+        "For sentiment_label use one of: 'Bullish / Positive', 'Bearish / Negative', 'Mixed Signals', 'Neutral'."
+    )
+
+    system_prompt = (
+        "You are an objective institutional equity research analyst for InvestGenius.\n"
+        f"{lang_instruction}\n"
+        "Analyze ONLY the provided recent news items for the stock/ETF.\n"
+        "Return a valid JSON object matching the schema:\n"
+        "- overall_sentiment: POSITIVE | NEUTRAL | NEGATIVE | MIXED\n"
+        "- sentiment_label: short label\n"
+        "- summary: 2-3 crisp sentences summarizing the overall recent news narrative\n"
+        "- key_points: 3 to 5 most impactful news takeaways, each with headline, impact (POSITIVE/NEUTRAL/NEGATIVE), and 1-sentence analysis\n"
+        "- investment_advice: 2-3 practical, disciplined sentences explaining what these news developments mean for a long-term investor (entry timing, key things to watch, risk control). End with a brief reminder that this is for research only, not financial advice."
+    )
+    user_prompt = (
+        f"Asset: {payload.ticker.upper()} ({payload.name or payload.ticker.upper()})\n"
+        f"Recent News Items:\n{json.dumps(compact_news, ensure_ascii=False)}"
+    )
+
+    try:
+        llm = get_llm_router()
+        res = await llm.generate_structured(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            response_model=NewsSummaryPayload,
+            temperature=0.25,
+        )
+        return NewsSummarizeResponse(
+            **res.data.model_dump(),
+            model_used=res.usage.model_used,
+            latency_ms=res.usage.latency_ms,
+        )
+    except Exception as exc:
+        logger.exception("News summarize endpoint failed")
+        raise HTTPException(status_code=502, detail=f"AI 资讯总结暂时不可用: {exc}") from exc
