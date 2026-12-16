@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -160,10 +162,89 @@ def _extract_fcf_fallback(ticker_obj: yf.Ticker, info: dict[str, Any]) -> float 
     return None
 
 
+_YF_CACHE_TTL_SEC = 900.0  # 15 minutes in-process deduplication cache
+_YF_INFO_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_YF_HIST_CACHE: dict[tuple[str, str], tuple[float, pd.DataFrame]] = {}
+_YF_LOCKS_GUARD = threading.Lock()
+_YF_TICKER_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_ticker_lock(norm: str) -> threading.Lock:
+    with _YF_LOCKS_GUARD:
+        lock = _YF_TICKER_LOCKS.get(norm)
+        if lock is None:
+            lock = threading.Lock()
+            _YF_TICKER_LOCKS[norm] = lock
+        return lock
+
+
+def _is_rate_limit_exc(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "429" in msg or "too many requests" in msg or "rate limit" in msg
+
+
+def _get_ticker_info_cached(norm: str) -> dict[str, Any]:
+    now = time.time()
+    cached = _YF_INFO_CACHE.get(norm)
+    if cached and (now - cached[0]) < _YF_CACHE_TTL_SEC:
+        return cached[1]
+    lock = _get_ticker_lock(norm)
+    with lock:
+        now = time.time()
+        cached = _YF_INFO_CACHE.get(norm)
+        if cached and (now - cached[0]) < _YF_CACHE_TTL_SEC:
+            return cached[1]
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                info = yf.Ticker(norm).info or {}
+                if info:
+                    _YF_INFO_CACHE[norm] = (time.time(), info)
+                return info
+            except Exception as exc:
+                last_exc = exc
+                if _is_rate_limit_exc(exc) and attempt < 2:
+                    time.sleep(1.2 * (attempt + 1))
+                    continue
+                raise
+        if last_exc:
+            raise last_exc
+        return {}
+
+
+def _get_ticker_history_cached(norm: str, period: str = "3y") -> pd.DataFrame:
+    key = (norm, period)
+    now = time.time()
+    cached = _YF_HIST_CACHE.get(key)
+    if cached and (now - cached[0]) < _YF_CACHE_TTL_SEC:
+        return cached[1]
+    lock = _get_ticker_lock(norm)
+    with lock:
+        now = time.time()
+        cached = _YF_HIST_CACHE.get(key)
+        if cached and (now - cached[0]) < _YF_CACHE_TTL_SEC:
+            return cached[1]
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                hist = yf.Ticker(norm).history(period=period, interval="1d")
+                if hist is not None and not hist.empty:
+                    _YF_HIST_CACHE[key] = (time.time(), hist)
+                return hist
+            except Exception as exc:
+                last_exc = exc
+                if _is_rate_limit_exc(exc) and attempt < 2:
+                    time.sleep(1.2 * (attempt + 1))
+                    continue
+                raise
+        if last_exc:
+            raise last_exc
+        return pd.DataFrame()
+
+
 def fetch_asset_profile(ticker: str) -> AssetProfile:
     norm = normalize_ticker(ticker)
-    t = yf.Ticker(norm)
-    info = t.info or {}
+    info = _get_ticker_info_cached(norm)
 
     asset_type = _detect_asset_type(info)
     name = info.get("shortName") or info.get("longName") or norm
@@ -198,8 +279,8 @@ def fetch_asset_profile(ticker: str) -> AssetProfile:
 def fetch_equity_fundamentals(ticker: str, max_fair_pe: float = 28.0) -> EquityFundamentals:
     norm = normalize_ticker(ticker)
     t = yf.Ticker(norm)
-    info = t.info or {}
-    hist = t.history(period="3y", interval="1d")
+    info = _get_ticker_info_cached(norm)
+    hist = _get_ticker_history_cached(norm, period="3y")
     stats = _extract_price_stats(hist)
     missing: dict[str, str] = {}
 
@@ -337,8 +418,8 @@ def fetch_equity_fundamentals(ticker: str, max_fair_pe: float = 28.0) -> EquityF
 def fetch_etf_fundamentals(ticker: str) -> EtfFundamentals:
     norm = normalize_ticker(ticker)
     t = yf.Ticker(norm)
-    info = t.info or {}
-    hist = t.history(period="3y", interval="1d")
+    info = _get_ticker_info_cached(norm)
+    hist = _get_ticker_history_cached(norm, period="3y")
     stats = _extract_price_stats(hist)
     missing: dict[str, str] = {}
 
@@ -446,8 +527,7 @@ def fetch_etf_fundamentals(ticker: str) -> EtfFundamentals:
 
 def fetch_price_history(ticker: str, period: str = "3y") -> list[PricePoint]:
     norm = normalize_ticker(ticker)
-    t = yf.Ticker(norm)
-    hist = t.history(period=period, interval="1d")
+    hist = _get_ticker_history_cached(norm, period=period)
     if hist is None or hist.empty or "Close" not in hist.columns:
         return []
 

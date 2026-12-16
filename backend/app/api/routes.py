@@ -457,6 +457,14 @@ async def get_ticker_snapshot(
         profile = await asyncio.to_thread(nodes.profile_fn, ticker)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        msg = str(exc)
+        if "429" in msg or "too many requests" in msg.lower() or "rate limit" in msg.lower():
+            raise HTTPException(
+                status_code=503,
+                detail="Yahoo Finance 临时限流（请等待 5-10 秒后重试，或点击上方 5 个秒开演示标的）。",
+            ) from exc
+        raise HTTPException(status_code=502, detail=f"Failed to fetch profile for '{ticker}': {msg}") from exc
 
     norm = profile.normalized_ticker
     if profile.asset_type == "ETF":
@@ -466,7 +474,16 @@ async def get_ticker_snapshot(
 
     hist_task = asyncio.to_thread(nodes.history_fn, norm, "3y")
     news_task = asyncio.to_thread(nodes.news_fn, norm, [f"{norm} {profile.name} stock news"], 90)
-    fundamentals, price_history, news_items = await asyncio.gather(fund_task, hist_task, news_task)
+    try:
+        fundamentals, price_history, news_items = await asyncio.gather(fund_task, hist_task, news_task)
+    except Exception as exc:
+        msg = str(exc)
+        if "429" in msg or "too many requests" in msg.lower() or "rate limit" in msg.lower():
+            raise HTTPException(
+                status_code=503,
+                detail="Yahoo Finance 临时限流（请等待 5-10 秒后重试）。",
+            ) from exc
+        raise HTTPException(status_code=502, detail=f"Failed to load snapshot for '{norm}': {msg}") from exc
 
     if fundamentals.current_price is None and not price_history:
         raise HTTPException(
