@@ -69,7 +69,11 @@ if [ ! -x .venv/bin/python ]; then
 fi
 .venv/bin/pip install --upgrade pip -q
 .venv/bin/pip install -r backend/requirements.txt -q
-PYTHONPATH=${RemoteDir}:${RemoteDir}/backend .venv/bin/alembic -c backend/alembic.ini upgrade head
+if ! PYTHONPATH=${RemoteDir}:${RemoteDir}/backend .venv/bin/alembic -c backend/alembic.ini upgrade head; then
+  echo "[migrate] Existing pre-Alembic database detected; stamping 0001_initial_schema and upgrading..."
+  PYTHONPATH=${RemoteDir}:${RemoteDir}/backend .venv/bin/alembic -c backend/alembic.ini stamp 0001_initial_schema
+  PYTHONPATH=${RemoteDir}:${RemoteDir}/backend .venv/bin/alembic -c backend/alembic.ini upgrade head
+fi
 
 sudo tee /etc/systemd/system/investgenius.service >/dev/null <<EOF
 [Unit]

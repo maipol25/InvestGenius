@@ -1,0 +1,31 @@
+# Secrets & private user data (NEVER enter Docker image)
+.env
+.env.*
+!.env.example
+api key.txt
+backend/data/
+*.db
+*.sqlite3
+*.local.json
+
+# Git & local dev artifacts
+.git/
+.github/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Frontend build caches (built fresh inside Stage 1)
+frontend/node_modules/
+frontend/dist/
+frontend/tsconfig.tsbuildinfo
+
+# Non-runtime docs & eval outputs
+docs/
+evals/results/
+scripts/
+*.md

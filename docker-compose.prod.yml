@@ -1,0 +1,49 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: investgenius-postgres
+    restart: unless-stopped
+    mem_limit: 160m
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-investgenius}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-investgenius_prod}
+      POSTGRES_DB: ${POSTGRES_DB:-investgenius}
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=32MB"
+      - "-c"
+      - "max_connections=20"
+      - "-c"
+      - "work_mem=2MB"
+      - "-c"
+      - "maintenance_work_mem=16MB"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-investgenius} -d ${POSTGRES_DB:-investgenius}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    image: ghcr.io/maipol25/investgenius:${IMAGE_TAG:-latest}
+    container_name: investgenius-app
+    restart: unless-stopped
+    mem_limit: 350m
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-investgenius}:${POSTGRES_PASSWORD:-investgenius_prod}@postgres:5432/${POSTGRES_DB:-investgenius}
+      APP_ENV: production
+    ports:
+      - "${APP_PORT:-8080}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      # Keeps private_portfolio.json strictly on VPS disk (never inside image or Git)
+      - ./backend/data:/app/backend/data
+
+volumes:
+  postgres_data:
