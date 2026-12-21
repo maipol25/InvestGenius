@@ -13,7 +13,7 @@ InvestGenius defaults to zero-config **SQLite** locally, so you can clone and ru
 ### 1. Clone & Configure
 
 ```bash
-git clone https://github.com/<your-username>/InvestGenius.git
+git clone https://github.com/maipol25/InvestGenius.git
 cd InvestGenius
 cp .env.example .env
 # Edit .env and set OPENROUTER_API_KEY (free key from https://openrouter.ai)

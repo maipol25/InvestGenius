@@ -19,6 +19,7 @@ from openai import (
 from pydantic import BaseModel, ValidationError
 
 from app.config import Settings, get_settings
+from app.observability import get_observability
 
 logger = logging.getLogger(__name__)
 
@@ -243,90 +244,111 @@ class LLMRouter:
         total_attempts = 0
         errors: list[str] = []
 
-        for model in self.model_chain:
-            try:
-                raw_text, p_tok, c_tok, attempts = await self._call_model_with_backoff(
-                    model=model,
-                    messages=base_messages,
-                    temperature=temperature,
-                )
-                total_prompt_tokens += p_tok
-                total_completion_tokens += c_tok
-                total_attempts += attempts
-            except Exception as exc:
-                errors.append(f"{model}: {type(exc).__name__}: {exc}")
-                continue
+        obs = get_observability()
+        with obs.trace_generation(
+            name=f"llm.structured:{response_model.__name__}",
+            model=self.settings.llm_primary_model,
+            input={"system_chars": len(system_prompt), "user_prompt": user_prompt[:1200]},
+            metadata={"response_model": response_model.__name__, "temperature": temperature},
+        ) as gen:
+            for model in self.model_chain:
+                try:
+                    raw_text, p_tok, c_tok, attempts = await self._call_model_with_backoff(
+                        model=model,
+                        messages=base_messages,
+                        temperature=temperature,
+                    )
+                    total_prompt_tokens += p_tok
+                    total_completion_tokens += c_tok
+                    total_attempts += attempts
+                except Exception as exc:
+                    errors.append(f"{model}: {type(exc).__name__}: {exc}")
+                    continue
 
-            if not raw_text.strip():
-                errors.append(f"{model}: empty response content")
-                continue
+                if not raw_text.strip():
+                    errors.append(f"{model}: empty response content")
+                    continue
 
-            # Parse & validate; on ValidationError/JSONDecodeError, auto-repair once
-            parsed, validation_error = self._try_parse(raw_text, response_model)
-            if parsed is not None:
-                latency_ms = int((time.perf_counter() - start_ts) * 1000)
-                return LLMResult(
-                    data=parsed,
-                    usage=LLMUsage(
-                        model_used=model,
+                # Parse & validate; on ValidationError/JSONDecodeError, auto-repair once
+                parsed, validation_error = self._try_parse(raw_text, response_model)
+                if parsed is not None:
+                    latency_ms = int((time.perf_counter() - start_ts) * 1000)
+                    gen.update(
+                        output=raw_text[:2000],
+                        model=model,
                         prompt_tokens=total_prompt_tokens,
                         completion_tokens=total_completion_tokens,
-                        latency_ms=latency_ms,
-                        attempts=total_attempts,
-                    ),
-                    raw_text=raw_text,
-                )
+                        metadata={"attempts": total_attempts, "latency_ms": latency_ms, "repaired": False},
+                    )
+                    return LLMResult(
+                        data=parsed,
+                        usage=LLMUsage(
+                            model_used=model,
+                            prompt_tokens=total_prompt_tokens,
+                            completion_tokens=total_completion_tokens,
+                            latency_ms=latency_ms,
+                            attempts=total_attempts,
+                        ),
+                        raw_text=raw_text,
+                    )
 
-            logger.info(
-                "Structured output validation failed on %s; attempting 1-shot repair. Error: %s",
-                model,
-                validation_error,
-            )
-            repair_messages = [
-                *base_messages,
-                {"role": "assistant", "content": raw_text},
-                {
-                    "role": "user",
-                    "content": (
-                        "Your previous JSON output failed schema validation with this exact error:\n"
-                        f"{validation_error}\n\n"
-                        "Return ONLY a corrected, valid JSON object matching the JSON_SCHEMA."
-                    ),
-                },
-            ]
-            try:
-                repaired_text, p_tok2, c_tok2, attempts2 = await self._call_model_with_backoff(
-                    model=model,
-                    messages=repair_messages,
-                    temperature=0.0,
+                logger.info(
+                    "Structured output validation failed on %s; attempting 1-shot repair. Error: %s",
+                    model,
+                    validation_error,
                 )
-                total_prompt_tokens += p_tok2
-                total_completion_tokens += c_tok2
-                total_attempts += attempts2
-            except Exception as exc:
-                errors.append(f"{model} (repair): {type(exc).__name__}: {exc}")
-                continue
+                repair_messages = [
+                    *base_messages,
+                    {"role": "assistant", "content": raw_text},
+                    {
+                        "role": "user",
+                        "content": (
+                            "Your previous JSON output failed schema validation with this exact error:\n"
+                            f"{validation_error}\n\n"
+                            "Return ONLY a corrected, valid JSON object matching the JSON_SCHEMA."
+                        ),
+                    },
+                ]
+                try:
+                    repaired_text, p_tok2, c_tok2, attempts2 = await self._call_model_with_backoff(
+                        model=model,
+                        messages=repair_messages,
+                        temperature=0.0,
+                    )
+                    total_prompt_tokens += p_tok2
+                    total_completion_tokens += c_tok2
+                    total_attempts += attempts2
+                except Exception as exc:
+                    errors.append(f"{model} (repair): {type(exc).__name__}: {exc}")
+                    continue
 
-            parsed2, validation_error2 = self._try_parse(repaired_text, response_model)
-            if parsed2 is not None:
-                latency_ms = int((time.perf_counter() - start_ts) * 1000)
-                return LLMResult(
-                    data=parsed2,
-                    usage=LLMUsage(
-                        model_used=model,
+                parsed2, validation_error2 = self._try_parse(repaired_text, response_model)
+                if parsed2 is not None:
+                    latency_ms = int((time.perf_counter() - start_ts) * 1000)
+                    gen.update(
+                        output=repaired_text[:2000],
+                        model=model,
                         prompt_tokens=total_prompt_tokens,
                         completion_tokens=total_completion_tokens,
-                        latency_ms=latency_ms,
-                        attempts=total_attempts,
-                    ),
-                    raw_text=repaired_text,
-                )
+                        metadata={"attempts": total_attempts, "latency_ms": latency_ms, "repaired": True},
+                    )
+                    return LLMResult(
+                        data=parsed2,
+                        usage=LLMUsage(
+                            model_used=model,
+                            prompt_tokens=total_prompt_tokens,
+                            completion_tokens=total_completion_tokens,
+                            latency_ms=latency_ms,
+                            attempts=total_attempts,
+                        ),
+                        raw_text=repaired_text,
+                    )
 
-            errors.append(f"{model} (schema mismatch after repair): {validation_error2}")
+                errors.append(f"{model} (schema mismatch after repair): {validation_error2}")
 
-        raise LLMRouterError(
-            "All OpenRouter models in the fallback chain failed:\n- " + "\n- ".join(errors)
-        )
+            err_msg = "All OpenRouter models in the fallback chain failed:\n- " + "\n- ".join(errors)
+            gen.update(level="ERROR", status_message=err_msg[:500])
+            raise LLMRouterError(err_msg)
 
     async def generate_chat(
         self,
@@ -366,33 +388,47 @@ class LLMRouter:
             for m in full_messages
         )
 
-        for idx, model in enumerate(self.model_chain):
-            use_msgs = full_messages if (not has_images or "vl" in model.lower() or "omni" in model.lower() or "gemma-4" in model.lower() or idx == 0) else _strip_images(full_messages)
-            try:
-                raw_text, p_tok, c_tok, attempts = await self._call_model_with_backoff(
-                    model=model,
-                    messages=use_msgs,
-                    temperature=temperature,
-                )
-                total_p += p_tok
-                total_c += c_tok
-                total_attempts += attempts
-                if raw_text.strip():
-                    latency_ms = int((time.perf_counter() - start_ts) * 1000)
-                    return raw_text.strip(), LLMUsage(
-                        model_used=model,
-                        prompt_tokens=total_p,
-                        completion_tokens=total_c,
-                        latency_ms=latency_ms,
-                        attempts=total_attempts,
+        obs = get_observability()
+        with obs.trace_generation(
+            name="llm.chat",
+            model=self.settings.llm_primary_model,
+            input={"message_count": len(messages), "has_images": has_images},
+            metadata={"temperature": temperature, "has_images": has_images},
+        ) as gen:
+            for idx, model in enumerate(self.model_chain):
+                use_msgs = full_messages if (not has_images or "vl" in model.lower() or "omni" in model.lower() or "gemma-4" in model.lower() or idx == 0) else _strip_images(full_messages)
+                try:
+                    raw_text, p_tok, c_tok, attempts = await self._call_model_with_backoff(
+                        model=model,
+                        messages=use_msgs,
+                        temperature=temperature,
                     )
-                errors.append(f"{model}: empty response content")
-            except Exception as exc:
-                errors.append(f"{model}: {type(exc).__name__}: {exc}")
+                    total_p += p_tok
+                    total_c += c_tok
+                    total_attempts += attempts
+                    if raw_text.strip():
+                        latency_ms = int((time.perf_counter() - start_ts) * 1000)
+                        gen.update(
+                            output=raw_text.strip()[:2000],
+                            model=model,
+                            prompt_tokens=total_p,
+                            completion_tokens=total_c,
+                            metadata={"attempts": total_attempts, "latency_ms": latency_ms},
+                        )
+                        return raw_text.strip(), LLMUsage(
+                            model_used=model,
+                            prompt_tokens=total_p,
+                            completion_tokens=total_c,
+                            latency_ms=latency_ms,
+                            attempts=total_attempts,
+                        )
+                    errors.append(f"{model}: empty response content")
+                except Exception as exc:
+                    errors.append(f"{model}: {type(exc).__name__}: {exc}")
 
-        raise LLMRouterError(
-            "All OpenRouter models failed for chat:\n- " + "\n- ".join(errors)
-        )
+            err_msg = "All OpenRouter models failed for chat:\n- " + "\n- ".join(errors)
+            gen.update(level="ERROR", status_message=err_msg[:500])
+            raise LLMRouterError(err_msg)
 
     @staticmethod
     def _try_parse(raw_text: str, response_model: type[T]) -> tuple[T | None, str | None]:

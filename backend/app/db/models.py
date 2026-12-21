@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Index, Integer, JSON, String, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -56,4 +56,40 @@ class RateLimitRecord(Base):
 
     __table_args__ = (
         UniqueConstraint("client_ip", "date_bucket", name="uq_rate_limits_ip_date"),
+    )
+
+
+class ResearchDocumentRecord(Base):
+    __tablename__ = "research_documents"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    ticker: Mapped[str] = mapped_column(String(24), index=True, nullable=False)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    doc_type: Mapped[str] = mapped_column(String(32), default="annual_report", nullable=False)
+    page_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    char_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+
+class ResearchChunkRecord(Base):
+    __tablename__ = "research_chunks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    document_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("research_documents.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    ticker: Mapped[str] = mapped_column(String(24), index=True, nullable=False)
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    page_start: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    page_end: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding_json: Mapped[list[float]] = mapped_column(JSONType, default=list, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("ix_research_chunks_ticker_doc", "ticker", "document_id"),
     )

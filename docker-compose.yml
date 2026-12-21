@@ -1,13 +1,13 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     container_name: investgenius-postgres
     restart: unless-stopped
-    mem_limit: 150m
+    mem_limit: 160m
     environment:
-      POSTGRES_USER: valueguard
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-valueguard_prod}
-      POSTGRES_DB: valueguard
+      POSTGRES_USER: ${POSTGRES_USER:-investgenius}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-investgenius_prod}
+      POSTGRES_DB: ${POSTGRES_DB:-investgenius}
     command:
       - "postgres"
       - "-c"
@@ -21,7 +21,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U valueguard -d valueguard"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-investgenius} -d ${POSTGRES_DB:-investgenius}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -36,7 +36,7 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql+asyncpg://valueguard:${POSTGRES_PASSWORD:-valueguard_prod}@postgres:5432/valueguard
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-investgenius}:${POSTGRES_PASSWORD:-investgenius_prod}@postgres:5432/${POSTGRES_DB:-investgenius}
       APP_ENV: production
     depends_on:
       postgres:

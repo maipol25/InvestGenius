@@ -261,6 +261,71 @@ export async function parseChatFile(
   return res.json();
 }
 
+export interface RagDocument {
+  id: string;
+  ticker: string;
+  filename: string;
+  doc_type: string;
+  page_count: number;
+  chunk_count: number;
+  char_count: number;
+  created_at?: string | null;
+}
+
+export interface RagCitation {
+  citation: string;
+  filename: string;
+  ticker: string;
+  page_start: number;
+  page_end: number;
+  snippet: string;
+  rrf_score: number;
+}
+
+export async function fetchRagDocuments(ticker?: string): Promise<RagDocument[]> {
+  const qs = ticker ? `?ticker=${encodeURIComponent(ticker)}` : "";
+  const res = await fetch(`/api/rag/documents${qs}`, { credentials: "same-origin" });
+  if (!res.ok) throw new Error(`Failed to load filings (${res.status})`);
+  const data = await res.json();
+  return Array.isArray(data.documents) ? data.documents : [];
+}
+
+export async function uploadRagDocument(
+  file: File,
+  ticker: string,
+  docType = "annual_report"
+): Promise<RagDocument> {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("ticker", ticker.trim().toUpperCase());
+  form.append("doc_type", docType);
+  const res = await fetch("/api/rag/documents", {
+    method: "POST",
+    credentials: "same-origin",
+    body: form,
+  });
+  if (!res.ok) {
+    let msg = `Filing index failed (${res.status})`;
+    try {
+      const errData = await res.json();
+      if (errData?.detail) msg = String(errData.detail);
+    } catch {
+      // keep fallback
+    }
+    throw new Error(msg);
+  }
+  const data = await res.json();
+  return data.document;
+}
+
+export async function deleteRagDocument(docId: string): Promise<void> {
+  const res = await fetch(`/api/rag/documents/${encodeURIComponent(docId)}`, {
+    method: "DELETE",
+    credentials: "same-origin",
+  });
+  if (!res.ok) throw new Error(`Delete failed (${res.status})`);
+}
+
 export async function sendResearchChat(params: {
   message: string;
   history: ChatMessage[];
@@ -270,7 +335,12 @@ export async function sendResearchChat(params: {
   images?: string[];
   fileContexts?: Array<{ filename: string; text: string }>;
   bypassPasscode?: string;
-}): Promise<{ reply: string; model_used: string; latency_ms: number }> {
+}): Promise<{
+  reply: string;
+  model_used: string;
+  latency_ms: number;
+  rag_citations?: RagCitation[];
+}> {
   const res = await fetch("/api/chat", {
     method: "POST",
     credentials: "same-origin",

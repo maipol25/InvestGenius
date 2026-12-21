@@ -40,9 +40,28 @@ class Settings(BaseSettings):
     app_env: str = "development"
     log_level: str = "INFO"
 
+    # Observability (Langfuse — optional, auto-disabled when keys are blank)
+    langfuse_enabled: bool = True
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_base_url: str = ""
+    langfuse_host: str = "https://cloud.langfuse.com"
+
     @property
     def auth_enabled(self) -> bool:
         return bool(self.auth_username.strip() and self.auth_password.strip())
+
+    @property
+    def langfuse_endpoint(self) -> str:
+        return (self.langfuse_base_url.strip() or self.langfuse_host.strip() or "https://cloud.langfuse.com")
+
+    @property
+    def langfuse_active(self) -> bool:
+        return bool(
+            self.langfuse_enabled
+            and self.langfuse_public_key.strip()
+            and self.langfuse_secret_key.strip()
+        )
 
     @property
     def fallback_model_list(self) -> list[str]:

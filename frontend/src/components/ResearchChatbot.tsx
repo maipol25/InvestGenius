@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  BookOpen,
   Bot,
   Check,
   ChevronDown,
@@ -12,17 +13,27 @@ import {
   Send,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import { AnalysisReport, ChatMessage, Language } from "../types/report";
 import { t } from "../i18n/translations";
-import { parseChatFile, sendResearchChat } from "../lib/api";
+import {
+  deleteRagDocument,
+  fetchRagDocuments,
+  parseChatFile,
+  RagCitation,
+  RagDocument,
+  sendResearchChat,
+  uploadRagDocument,
+} from "../lib/api";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { FloatingWindow } from "./FloatingWindow";
 
 interface LocalChatMessage extends ChatMessage {
   images?: string[];
   files?: string[];
+  rag_citations?: RagCitation[];
 }
 
 interface PendingFile {
@@ -83,8 +94,47 @@ export const ResearchChatbot: React.FC<Props> = ({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [showRagPanel, setShowRagPanel] = useState(false);
+  const [ragDocs, setRagDocs] = useState<RagDocument[]>([]);
+  const [isIndexingRag, setIsIndexingRag] = useState(false);
+  const [ragError, setRagError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const ragInputRef = useRef<HTMLInputElement | null>(null);
+
+  const activeTicker = activeReport?.ticker || "";
+
+  useEffect(() => {
+    if (!open) return;
+    fetchRagDocuments(activeTicker || undefined)
+      .then((docs) => setRagDocs(docs))
+      .catch(() => {
+        // non-blocking
+      });
+  }, [open, activeTicker]);
+
+  const handleUploadRagFiling = async (file: File) => {
+    const targetTicker = activeTicker || "GENERAL";
+    setRagError(null);
+    setIsIndexingRag(true);
+    try {
+      const created = await uploadRagDocument(file, targetTicker, "annual_report");
+      setRagDocs((prev) => [created, ...prev]);
+    } catch (err) {
+      setRagError(err instanceof Error ? err.message : "Failed to index filing");
+    } finally {
+      setIsIndexingRag(false);
+    }
+  };
+
+  const handleDeleteRagFiling = async (docId: string) => {
+    try {
+      await deleteRagDocument(docId);
+      setRagDocs((prev) => prev.filter((d) => d.id !== docId));
+    } catch (err) {
+      setRagError(err instanceof Error ? err.message : "Failed to delete filing");
+    }
+  };
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -186,6 +236,7 @@ export const ResearchChatbot: React.FC<Props> = ({
           content: res.reply,
           model_used: res.model_used,
           latency_ms: res.latency_ms,
+          rag_citations: res.rag_citations,
         },
       ]);
     } catch (err: unknown) {
@@ -275,6 +326,24 @@ export const ResearchChatbot: React.FC<Props> = ({
                 </div>
               </div>
               <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setShowRagPanel((v) => !v)}
+                  title={lang === "zh" ? "财报/研报 Hybrid RAG 知识库" : "Filings Hybrid RAG Knowledge Base"}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold transition ${
+                    showRagPanel
+                      ? "bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40"
+                      : "text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
+                  }`}
+                >
+                  <BookOpen className="h-3.5 w-3.5" />
+                  <span>{lang === "zh" ? "财报库" : "Filings"}</span>
+                  {ragDocs.length > 0 && (
+                    <span className="rounded-full bg-cyan-500/25 px-1.5 text-[9px] text-cyan-300">
+                      {ragDocs.length}
+                    </span>
+                  )}
+                </button>
                 <GripHorizontal className="mr-0.5 h-3.5 w-3.5 text-slate-500" />
                 {messages.length > 0 && (
                   <button
@@ -298,6 +367,77 @@ export const ResearchChatbot: React.FC<Props> = ({
             </div>
           )}
         >
+
+          {/* Collapsible Hybrid RAG Filings Knowledge Base */}
+          {showRagPanel && (
+            <div className="border-b border-slate-800 bg-slate-900/90 px-3.5 py-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-semibold text-cyan-300">
+                  {lang === "zh"
+                    ? `财报 / 研报 Hybrid RAG (${activeTicker || "全部标的"})`
+                    : `Filings Hybrid RAG (${activeTicker || "All Tickers"})`}
+                </div>
+                <input
+                  ref={ragInputRef}
+                  type="file"
+                  accept=".pdf,.md,.txt,.csv"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleUploadRagFiling(f);
+                    e.target.value = "";
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={isIndexingRag}
+                  onClick={() => ragInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-cyan-500/20 px-2.5 py-1 text-[10px] font-semibold text-cyan-300 ring-1 ring-cyan-500/35 hover:bg-cyan-500/30 disabled:opacity-50"
+                >
+                  {isIndexingRag ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Upload className="h-3 w-3" />
+                  )}
+                  {lang === "zh" ? "入库 PDF/MD" : "Index PDF/MD"}
+                </button>
+              </div>
+              {ragError && <div className="mt-1.5 text-[10px] text-rose-400">{ragError}</div>}
+              {ragDocs.length === 0 ? (
+                <div className="mt-1.5 text-[10px] text-slate-400">
+                  {lang === "zh"
+                    ? "上传 10-K / 港股年报 / 研报后，Copilot 与深度报告将通过 BM25+向量混合检索自动引用页码。"
+                    : "Upload 10-K / annual reports to enable BM25 + vector hybrid retrieval with page citations."}
+                </div>
+              ) : (
+                <div className="mt-2 max-h-28 space-y-1 overflow-y-auto">
+                  {ragDocs.map((doc) => (
+                    <div
+                      key={doc.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[11px] font-medium text-slate-200">
+                          {doc.filename}
+                        </div>
+                        <div className="font-mono text-[9px] text-slate-400">
+                          {doc.ticker} · {doc.page_count}p · {doc.chunk_count} chunks
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteRagFiling(doc.id)}
+                        className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
+                        title={lang === "zh" ? "删除文档" : "Delete document"}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Messages */}
           <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto p-4">
@@ -333,7 +473,23 @@ export const ResearchChatbot: React.FC<Props> = ({
                   }`}
                 >
                   {msg.role === "assistant" ? (
-                    <MarkdownRenderer content={msg.content} />
+                    <>
+                      <MarkdownRenderer content={msg.content} />
+                      {msg.rag_citations && msg.rag_citations.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-1 border-t border-slate-800/80 pt-2">
+                          {msg.rag_citations.map((c, ci) => (
+                            <span
+                              key={ci}
+                              title={c.snippet}
+                              className="inline-flex items-center gap-1 rounded-md bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[9px] text-cyan-300 ring-1 ring-cyan-500/30"
+                            >
+                              <BookOpen className="h-2.5 w-2.5" />
+                              {c.citation}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </>
                   ) : (
                     <div className="space-y-1.5">
                       {msg.images && msg.images.length > 0 && (

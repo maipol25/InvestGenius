@@ -7,6 +7,7 @@ from langgraph.graph import END, START, StateGraph
 from app.agents.nodes import GraphNodes, get_strategy_by_id
 from app.agents.state import AgentState
 from app.llm.router import LLMRouter, get_llm_router
+from app.observability import get_observability
 from app.schemas.report import AnalysisReport
 from app.schemas.strategy import StrategyPlaybook
 
@@ -25,7 +26,7 @@ def build_analysis_graph(
     router: LLMRouter | None = None,
     nodes: GraphNodes | None = None,
 ) -> Any:
-    """Build and compile the ValueGuard LangGraph parallel state machine:
+    """Build and compile the InvestGenius LangGraph parallel state machine:
 
     START -> planner -> (quant_agent || news_agent) -> strategy_and_debate
           -> critic_guardrail -> [composer | retry strategy_and_debate] -> END
@@ -70,7 +71,7 @@ async def run_analysis(
     nodes: GraphNodes | None = None,
     event_callback: Callable[[str, dict[str, Any]], Any] | None = None,
 ) -> AnalysisReport:
-    """Execute the full ValueGuard LangGraph pipeline and return the validated AnalysisReport."""
+    """Execute the full InvestGenius LangGraph pipeline and return the validated AnalysisReport."""
     active_strategy = strategy or get_strategy_by_id(strategy_id)
     if custom_focus.strip():
         active_strategy = active_strategy.model_copy(update={"custom_focus": custom_focus.strip()})
@@ -87,5 +88,30 @@ async def run_analysis(
     if event_callback is not None:
         config["configurable"] = {"event_callback": event_callback}
 
-    final_state = await graph.ainvoke(initial_state, config=config)
-    return final_state["report"]
+    obs = get_observability()
+    with obs.trace_analysis(
+        ticker=ticker,
+        language=language,
+        strategy_id=active_strategy.strategy_id,
+    ) as trace_handle:
+        final_state = await graph.ainvoke(initial_state, config=config)
+        report: AnalysisReport = final_state["report"]
+        trace_handle.update(
+            output={
+                "ticker": report.ticker,
+                "asset_type": report.asset_type,
+                "guardrail_passed": report.guardrail.passed,
+                "guardrail_retries": report.guardrail.retry_count,
+                "nodes_executed": [t.node for t in report.trace],
+            },
+            metadata={
+                "prompt_tokens": sum(t.prompt_tokens for t in report.trace),
+                "completion_tokens": sum(t.completion_tokens for t in report.trace),
+            },
+        )
+        obs.score_current_trace(
+            name="guardrail_passed",
+            value=1.0 if report.guardrail.passed else 0.0,
+            comment=f"retries={report.guardrail.retry_count}",
+        )
+    return report

@@ -14,7 +14,9 @@ from pydantic import BaseModel, Field
 
 from app.agents.guardrail import verify_draft_report
 from app.agents.state import AgentState
+from app.db.database import is_db_configured
 from app.llm.router import LLMRouter, LLMRouterError
+from app.rag import format_rag_context, hybrid_search
 from app.schemas.market import (
     AssetProfile,
     EquityFundamentals,
@@ -624,6 +626,25 @@ class GraphNodes:
             "RAW_FUNDAMENTALS": fundamentals.model_dump(),
             "RAW_NEWS_ITEMS": compact_news,
         }
+
+        # Enrich debate with uploaded filings/research notes via Hybrid RAG (when DB is active)
+        if is_db_configured():
+            try:
+                rag_query = (
+                    f"{profile.normalized_ticker} {profile.name} revenue margin cash flow guidance risks "
+                    f"{strategy.custom_focus or ''}"
+                ).strip()
+                filing_hits = await hybrid_search(
+                    query=rag_query,
+                    ticker=profile.normalized_ticker,
+                    top_k=3,
+                )
+                if filing_hits:
+                    user_payload["UPLOADED_FILING_EXCERPTS"] = format_rag_context(
+                        filing_hits, max_chars=2800
+                    )
+            except Exception:
+                pass
 
         if retry_count > 0 and prev_guardrail is not None and not prev_guardrail.passed:
             user_payload["SELF_CORRECTION_FEEDBACK"] = {

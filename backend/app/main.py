@@ -22,6 +22,7 @@ from app.api.routes import router as api_router
 from app.auth import get_authenticated_user
 from app.config import get_settings
 from app.db.database import dispose_db, init_db, load_preset_seeds_if_empty
+from app.observability import get_observability
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         logger.warning("Startup DB initialization warning: %s", exc)
     yield
+    get_observability().shutdown()
     await dispose_db()
 
 

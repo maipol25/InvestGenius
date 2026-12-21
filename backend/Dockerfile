@@ -17,5 +17,5 @@ COPY backend /app/backend
 
 EXPOSE 8000
 
-# Single worker keeps RSS well inside the 350MB container budget on 2C2G VPS
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+# Apply Alembic migrations then start single worker (keeps RSS inside 350MB on 2C2G VPS)
+CMD ["sh", "-c", "alembic -c /app/backend/alembic.ini upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1"]

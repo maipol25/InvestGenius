@@ -41,6 +41,11 @@ def configure_database(database_url: str | None = None) -> async_sessionmaker[As
     return _session_factory
 
 
+def is_db_configured() -> bool:
+    """Return True if an async DB engine has already been initialized for this process."""
+    return _engine is not None
+
+
 def get_session_factory() -> async_sessionmaker[AsyncSession]:
     if _session_factory is None:
         return configure_database()

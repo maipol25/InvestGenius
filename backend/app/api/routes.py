@@ -10,7 +10,7 @@ import httpx
 import io
 import yfinance as yf
 from pathlib import Path
-from fastapi import APIRouter, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -35,6 +35,13 @@ from app.db.database import (
     set_cached_payload,
 )
 from app.llm.router import get_llm_router
+from app.rag import (
+    delete_research_document,
+    format_rag_context,
+    hybrid_search,
+    ingest_research_document,
+    list_research_documents,
+)
 from app.schemas.market import (
     AssetProfile,
     EquityFundamentals,
@@ -590,6 +597,13 @@ class ChatResponse(BaseModel):
     reply: str
     model_used: str
     latency_ms: int
+    rag_citations: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class RagSearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=600)
+    ticker: str | None = None
+    top_k: int = Field(default=5, ge=1, le=12)
 
 
 class NewsPointSummary(BaseModel):
@@ -967,6 +981,43 @@ async def research_chat(payload: ChatRequest, request: Request) -> ChatResponse:
             + json.dumps(payload.portfolio_summary, ensure_ascii=False)[:2500]
         )
 
+    rag_citations: list[dict[str, Any]] = []
+    if payload.message.strip():
+        active_ticker = (
+            str(payload.active_report.get("ticker") or "").strip().upper()
+            if payload.active_report
+            else None
+        ) or None
+        try:
+            rag_hits = await hybrid_search(
+                query=payload.message.strip(),
+                ticker=active_ticker,
+                top_k=4,
+            )
+            if not rag_hits and active_ticker:
+                # Fallback to cross-ticker knowledge base if current ticker has no uploaded filings
+                rag_hits = await hybrid_search(query=payload.message.strip(), ticker=None, top_k=3)
+            if rag_hits:
+                rag_text = format_rag_context(rag_hits, max_chars=4500)
+                context_blocks.append(
+                    "UPLOADED FILING / RESEARCH REPORT EXCERPTS (HYBRID RAG — cite as [Filename p.X] when used):\n"
+                    + rag_text
+                )
+                rag_citations = [
+                    {
+                        "citation": h.citation_label,
+                        "filename": h.filename,
+                        "ticker": h.ticker,
+                        "page_start": h.page_start,
+                        "page_end": h.page_end,
+                        "snippet": h.content[:220],
+                        "rrf_score": round(h.rrf_score, 5),
+                    }
+                    for h in rag_hits
+                ]
+        except Exception as exc:
+            logger.debug("Hybrid RAG lookup skipped in /api/chat: %s", exc)
+
     system_prompt = (
         "You are InvestGenius Copilot (投资天才 AI 助手), a decisive, candid senior buy-side portfolio manager & equity research partner embedded in the user's private terminal.\n"
         f"{lang_note}\n"
@@ -1017,7 +1068,12 @@ async def research_chat(payload: ChatRequest, request: Request) -> ChatResponse:
             messages=chat_messages,
             temperature=0.35,
         )
-        return ChatResponse(reply=reply, model_used=usage.model_used, latency_ms=usage.latency_ms)
+        return ChatResponse(
+            reply=reply,
+            model_used=usage.model_used,
+            latency_ms=usage.latency_ms,
+            rag_citations=rag_citations,
+        )
     except Exception as exc:
         logger.exception("Chat endpoint failed")
         raise HTTPException(status_code=502, detail=f"AI Copilot temporarily unavailable: {exc}") from exc
@@ -1143,3 +1199,72 @@ async def parse_chat_attachment(file: UploadFile = File(...)) -> dict[str, Any]:
             detail=f"No readable text extracted from '{filename}' (if it is a scanned PDF, paste a screenshot instead).",
         )
     return {"filename": filename, "text": cleaned, "char_count": len(cleaned)}
+
+
+# ==============================================================================
+# Hybrid RAG Knowledge Base (Financial Filings / Annual Reports / Research PDFs)
+# ==============================================================================
+
+
+@router.get("/rag/documents")
+async def get_rag_documents(ticker: str | None = Query(default=None)) -> dict[str, Any]:
+    """List indexed research documents (optionally filtered by ticker)."""
+    docs = await list_research_documents(ticker=ticker)
+    return {"documents": docs, "total": len(docs)}
+
+
+@router.post("/rag/documents")
+async def upload_rag_document(
+    file: UploadFile = File(...),
+    ticker: str = Form(...),
+    doc_type: str = Form("annual_report"),
+) -> dict[str, Any]:
+    """Upload and index a financial filing / research PDF/MD/TXT into Hybrid RAG."""
+    filename = file.filename or "filing.pdf"
+    ext = Path(filename).suffix.lower()
+    if ext not in {".pdf", ".md", ".txt", ".csv"}:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file format '{ext}'. Supported: .pdf, .md, .txt, .csv",
+        )
+    raw = await file.read()
+    if len(raw) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File too large (max 20 MB).")
+
+    try:
+        doc = await ingest_research_document(
+            ticker=ticker,
+            filename=filename,
+            raw_bytes=raw,
+            doc_type=doc_type,
+        )
+        return {"ok": True, "document": doc}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Failed to index research document %s", filename)
+        raise HTTPException(status_code=500, detail=f"Indexing failed: {exc}") from exc
+
+
+@router.delete("/rag/documents/{doc_id}")
+async def remove_rag_document(doc_id: str) -> dict[str, Any]:
+    """Delete an indexed research document and all its chunks."""
+    deleted = await delete_research_document(doc_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return {"ok": True, "deleted_id": doc_id}
+
+
+@router.post("/rag/search")
+async def search_rag_documents(payload: RagSearchRequest) -> dict[str, Any]:
+    """Run Hybrid Search (BM25 + pgvector/cosine + RRF + Reranker) over uploaded filings."""
+    hits = await hybrid_search(
+        query=payload.query,
+        ticker=payload.ticker,
+        top_k=payload.top_k,
+    )
+    return {
+        "query": payload.query,
+        "ticker": payload.ticker.strip().upper() if payload.ticker else None,
+        "hits": [h.to_dict() for h in hits],
+    }
