@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Literal
 
 from langchain_core.runnables import RunnableConfig
+from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
 from app.agents.guardrail import verify_draft_report
@@ -556,6 +557,129 @@ class GraphNodes:
                     action="news-intel-mcp.fetch_recent_news",
                     summary=summary,
                     latency_ms=latency_ms,
+                )
+            ],
+        }
+
+    async def hitl_review_node(
+        self, state: AgentState, config: RunnableConfig
+    ) -> dict[str, Any]:
+        """Optional Human-in-the-Loop (HITL) checkpoint after quant & news fan-in.
+
+        When interactive_mode is False (default), passes through in 0ms.
+        When interactive_mode is True, pauses via LangGraph interrupt() so the user
+        can choose the analytical focus before LLM debate & synthesis.
+        """
+        if not state.get("interactive_mode", False):
+            return {}
+
+        profile = state["profile"]
+        fundamentals = state["fundamentals"]
+        news_items = state.get("news_items") or []
+        language = state.get("language", "en")
+        th = fundamentals.valuation_thermometer
+        composite = th.composite_score if th.composite_score is not None else round(100.0 - th.score, 1)
+
+        options = (
+            [
+                {
+                    "key": "valuation_margin",
+                    "label": "估值安全边际与买卖点",
+                    "description": "重点评估当前价格是否便宜、是否属于价值陷阱，以及分批建仓区间。",
+                },
+                {
+                    "key": "growth_moat",
+                    "label": "增长持续性与核心护城河",
+                    "description": "重点拆解商业模式、盈利质量、现金流与未来 3 年复利逻辑。",
+                },
+                {
+                    "key": "risk_catalyst",
+                    "label": "近期新闻催化与核心避坑点",
+                    "description": "重点核查近 90 天财报/监管/竞争风险，判断市场叙事是否过热。",
+                },
+            ]
+            if language == "zh"
+            else [
+                {
+                    "key": "valuation_margin",
+                    "label": "Valuation Safety Margin & Entry Timing",
+                    "description": "Focus on whether the current price offers true margin of safety vs. value-trap risk.",
+                },
+                {
+                    "key": "growth_moat",
+                    "label": "Growth Durability & Competitive Moat",
+                    "description": "Deep dive into earnings quality, cash flow compounding, and 3Y moat resilience.",
+                },
+                {
+                    "key": "risk_catalyst",
+                    "label": "Recent News Catalysts & Red Flags",
+                    "description": "Stress-test 90-day catalysts, regulatory/macro risks, and narrative hype.",
+                },
+            ]
+        )
+
+        review_payload = {
+            "ticker": profile.normalized_ticker,
+            "name": profile.name,
+            "asset_type": profile.asset_type,
+            "current_price": fundamentals.current_price,
+            "currency": fundamentals.currency,
+            "composite_score": composite,
+            "valuation_zone": th.zone,
+            "news_count": len(news_items),
+            "top_headlines": [n.title for n in news_items[:3]],
+            "options": options,
+        }
+
+        await _emit(
+            config,
+            "node_start",
+            {
+                "node": "hitl_review",
+                "message": (
+                    "初筛完成，等待老板确认深度研判重点..."
+                    if language == "zh"
+                    else "Initial scan complete — awaiting your focus selection..."
+                ),
+            },
+        )
+
+        decision = interrupt(review_payload)
+
+        focus_key = ""
+        custom_note = ""
+        if isinstance(decision, dict):
+            focus_key = str(decision.get("focus_key") or "").strip()
+            custom_note = str(decision.get("custom_note") or "").strip()
+        elif isinstance(decision, str):
+            custom_note = decision.strip()
+
+        matched = next((o for o in options if o["key"] == focus_key), None)
+        focus_parts: list[str] = []
+        if matched:
+            focus_parts.append(f"{matched['label']}: {matched['description']}")
+        if custom_note:
+            focus_parts.append(custom_note)
+        human_focus = " | ".join(focus_parts).strip()
+
+        strategy = state["strategy"]
+        if human_focus:
+            merged_focus = (
+                f"{strategy.custom_focus} | {human_focus}".strip(" |")
+                if strategy.custom_focus
+                else human_focus
+            )
+            strategy = strategy.model_copy(update={"custom_focus": merged_focus})
+
+        return {
+            "strategy": strategy,
+            "human_focus": human_focus,
+            "trace": [
+                TraceEvent(
+                    node="hitl_review",
+                    action="human.confirmed_focus",
+                    summary=f"Boss confirmed focus: {human_focus or 'default balanced view'}",
+                    latency_ms=0,
                 )
             ],
         }

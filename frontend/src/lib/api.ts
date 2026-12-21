@@ -371,36 +371,33 @@ export async function sendResearchChat(params: {
   return res.json();
 }
 
+export interface HitlOption {
+  key: string;
+  label: string;
+  description: string;
+}
+
+export interface HitlReviewPayload {
+  ticker: string;
+  name: string;
+  asset_type: string;
+  current_price: number;
+  currency: string;
+  composite_score: number;
+  valuation_zone: string;
+  news_count: number;
+  top_headlines: string[];
+  options: HitlOption[];
+}
+
 export interface StreamHandlers {
   onEvent: (event: string, data: Record<string, unknown>) => void;
   onReportReady: (report: AnalysisReport) => void;
+  onHitlInterrupt?: (threadId: string, review: HitlReviewPayload) => void;
   onError: (code: string, message: string) => void;
 }
 
-export async function streamLiveAnalysis(
-  params: {
-    ticker: string;
-    strategy: StrategyPlaybook;
-    language: Language;
-    bypassPasscode?: string;
-  },
-  handlers: StreamHandlers,
-  signal?: AbortSignal
-): Promise<void> {
-  const res = await fetch("/api/analyze/stream", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      ticker: params.ticker,
-      strategy: params.strategy,
-      strategy_id: params.strategy.strategy_id,
-      custom_focus: params.strategy.custom_focus,
-      language: params.language,
-      bypass_passcode: params.bypassPasscode || undefined,
-    }),
-    signal,
-  });
-
+async function _consumeAnalysisSse(res: Response, handlers: StreamHandlers): Promise<void> {
   if (!res.body) {
     handlers.onError("NO_STREAM", "Server returned an empty response stream.");
     return;
@@ -427,6 +424,8 @@ export async function streamLiveAnalysis(
       handlers.onEvent(eventName, parsed);
       if (eventName === "report_ready" && parsed.report) {
         handlers.onReportReady(parsed.report as AnalysisReport);
+      } else if (eventName === "hitl_interrupt" && parsed.thread_id && parsed.review) {
+        handlers.onHitlInterrupt?.(String(parsed.thread_id), parsed.review as HitlReviewPayload);
       } else if (eventName === "error") {
         handlers.onError(parsed.code || "ERROR", parsed.message || "Analysis failed.");
       }
@@ -448,6 +447,58 @@ export async function streamLiveAnalysis(
   if (buffer.trim()) {
     dispatchBlock(buffer);
   }
+}
+
+export async function streamLiveAnalysis(
+  params: {
+    ticker: string;
+    strategy: StrategyPlaybook;
+    language: Language;
+    interactiveMode?: boolean;
+    bypassPasscode?: string;
+  },
+  handlers: StreamHandlers,
+  signal?: AbortSignal
+): Promise<void> {
+  const res = await fetch("/api/analyze/stream", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ticker: params.ticker,
+      strategy: params.strategy,
+      strategy_id: params.strategy.strategy_id,
+      custom_focus: params.strategy.custom_focus,
+      language: params.language,
+      interactive_mode: Boolean(params.interactiveMode),
+      bypass_passcode: params.bypassPasscode || undefined,
+    }),
+    signal,
+  });
+  await _consumeAnalysisSse(res, handlers);
+}
+
+export async function resumeLiveAnalysis(
+  params: {
+    threadId: string;
+    focusKey: string;
+    customNote?: string;
+  },
+  handlers: StreamHandlers,
+  signal?: AbortSignal
+): Promise<void> {
+  const res = await fetch("/api/analyze/resume", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      thread_id: params.threadId,
+      focus_key: params.focusKey,
+      custom_note: params.customNote || "",
+    }),
+    signal,
+  });
+  await _consumeAnalysisSse(res, handlers);
 }
 
 export interface RuntimeSettings {

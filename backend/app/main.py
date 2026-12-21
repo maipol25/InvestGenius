@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 from contextlib import asynccontextmanager
@@ -18,10 +19,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api.routes import router as api_router
+from app.api.routes import PRIVATE_PORTFOLIO_PATH, router as api_router
 from app.auth import get_authenticated_user
 from app.config import get_settings
 from app.db.database import dispose_db, init_db, load_preset_seeds_if_empty
+from app.monitor import run_daily_alert_loop
 from app.observability import get_observability
 
 logger = logging.getLogger(__name__)
@@ -36,7 +38,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await load_preset_seeds_if_empty()
     except Exception as exc:
         logger.warning("Startup DB initialization warning: %s", exc)
+    stop_event = asyncio.Event()
+    alert_task: asyncio.Task[None] | None = None
+    if settings.daily_alert_enabled:
+        alert_task = asyncio.create_task(run_daily_alert_loop(stop_event, PRIVATE_PORTFOLIO_PATH))
     yield
+    stop_event.set()
+    if alert_task is not None:
+        alert_task.cancel()
+        try:
+            await alert_task
+        except asyncio.CancelledError:
+            pass
     get_observability().shutdown()
     await dispose_db()
 

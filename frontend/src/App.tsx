@@ -37,7 +37,9 @@ import {
   fetchStrategies,
   fetchTickerSnapshot,
   fetchUsdHkdRate,
+  HitlReviewPayload,
   logoutAccount,
+  resumeLiveAnalysis,
   savePrivatePortfolio,
   searchTickers,
   streamLiveAnalysis,
@@ -168,6 +170,12 @@ export default function App() {
   const [isRefreshingQuotes, setIsRefreshingQuotes] = useState(false);
 
   const [isStreaming, setIsStreaming] = useState(false);
+  const [interactiveMode, setInteractiveMode] = useState(false);
+  const [hitlPending, setHitlPending] = useState<{
+    threadId: string;
+    review: HitlReviewPayload;
+  } | null>(null);
+  const [hitlCustomNote, setHitlCustomNote] = useState("");
   const [aiReportModalOpen, setAiReportModalOpen] = useState(false);
   const [freshAiTicker, setFreshAiTicker] = useState<string | null>(null);
   const [activeStep, setActiveStep] = useState(0);
@@ -396,6 +404,8 @@ export default function App() {
     abortRef.current = controller;
 
     setErrorMsg(null);
+    setHitlPending(null);
+    setHitlCustomNote("");
     setIsStreaming(true);
     setActiveStep(0);
     setLiveStatus(`Starting AI deep analysis for ${ticker}...`);
@@ -407,6 +417,7 @@ export default function App() {
           ticker,
           strategy: activeStrategy,
           language: lang,
+          interactiveMode,
           bypassPasscode: passcode,
         },
         {
@@ -431,7 +442,16 @@ export default function App() {
               { event, node, message: msg, timestamp: new Date().toLocaleTimeString() },
             ]);
           },
+          onHitlInterrupt: (threadId, review) => {
+            setHitlPending({ threadId, review });
+            setLiveStatus(
+              lang === "zh"
+                ? `初筛完成（${review.ticker}），请选择深度研判重点后继续...`
+                : `Initial scan complete (${review.ticker}) — choose focus to resume...`
+            );
+          },
           onReportReady: (report) => {
+            setHitlPending(null);
             setActiveReport(report);
             setReportSource("live");
             setActiveStep(4);
@@ -446,6 +466,69 @@ export default function App() {
     } catch (err: unknown) {
       if ((err as Error).name !== "AbortError") {
         setErrorMsg((err as Error).message || "Failed to connect to analysis stream.");
+      }
+    } finally {
+      setIsStreaming(false);
+    }
+  };
+
+  const handleResumeHitl = async (focusKey: string) => {
+    if (!hitlPending || isStreaming) return;
+    const { threadId, review } = hitlPending;
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    setHitlPending(null);
+    setErrorMsg(null);
+    setIsStreaming(true);
+    setActiveStep(2);
+    setLiveStatus(
+      lang === "zh"
+        ? `已收到指令，正从检查点续跑 ${review.ticker} 深度辩论与护栏校验...`
+        : `Resuming ${review.ticker} from saved checkpoint...`
+    );
+
+    try {
+      await resumeLiveAnalysis(
+        {
+          threadId,
+          focusKey,
+          customNote: hitlCustomNote.trim(),
+        },
+        {
+          onEvent: (event, data) => {
+            const node = typeof data.node === "string" ? data.node : undefined;
+            if (node && node in NODE_TO_STEP) {
+              setActiveStep((prev) => Math.max(prev, NODE_TO_STEP[node]));
+            }
+            const msg =
+              typeof data.message === "string"
+                ? data.message
+                : typeof data.summary === "string"
+                ? data.summary
+                : event;
+            setLiveStatus(msg);
+            setStreamLog((prev) => [
+              ...prev.slice(-12),
+              { event, node, message: msg, timestamp: new Date().toLocaleTimeString() },
+            ]);
+          },
+          onReportReady: (report) => {
+            setActiveReport(report);
+            setReportSource("live");
+            setActiveStep(4);
+            setFreshAiTicker(report.ticker);
+            setHitlCustomNote("");
+          },
+          onError: (_code, message) => {
+            setErrorMsg(message);
+          },
+        },
+        controller.signal
+      );
+    } catch (err: unknown) {
+      if ((err as Error).name !== "AbortError") {
+        setErrorMsg((err as Error).message || "Failed to resume analysis from checkpoint.");
       }
     } finally {
       setIsStreaming(false);
@@ -852,6 +935,54 @@ export default function App() {
             </div>
           )}
 
+          {/* HITL Boss Focus Confirmation Card (LangGraph Checkpoint Pause) */}
+          {hitlPending && (
+            <div className="rounded-2xl border border-amber-500/45 bg-amber-950/25 p-4 backdrop-blur-md">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-bold text-amber-300">
+                  {lang === "zh"
+                    ? `⏸️ 投研初筛完成 · ${hitlPending.review.ticker} (${hitlPending.review.current_price} ${hitlPending.review.currency} · 综合分 ${hitlPending.review.composite_score}) — 请老板拍板深度研判重点`
+                    : `⏸️ Initial Scan Complete · ${hitlPending.review.ticker} (${hitlPending.review.current_price} ${hitlPending.review.currency} · Score ${hitlPending.review.composite_score}) — Choose Debate Focus`}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setHitlPending(null)}
+                  className="text-[11px] text-slate-400 hover:text-slate-200"
+                >
+                  {lang === "zh" ? "取消" : "Dismiss"}
+                </button>
+              </div>
+              <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {hitlPending.review.options.map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => void handleResumeHitl(opt.key)}
+                    className="rounded-xl border border-amber-500/35 bg-slate-900/80 p-3 text-left transition hover:border-cyan-400 hover:bg-slate-800/90"
+                  >
+                    <div className="text-xs font-bold text-white">{opt.label}</div>
+                    <div className="mt-1 text-[11px] leading-snug text-slate-300">
+                      {opt.description}
+                    </div>
+                  </button>
+                ))}
+              </div>
+              <div className="mt-2.5 flex items-center gap-2">
+                <input
+                  type="text"
+                  value={hitlCustomNote}
+                  onChange={(e) => setHitlCustomNote(e.target.value)}
+                  placeholder={
+                    lang === "zh"
+                      ? "可选：补充一句你的特别要求（如：重点看下季度财报风险或分红稳定性），再点击上方任一卡片续跑..."
+                      : "Optional: add a custom note (e.g., focus on Q4 margin guidance), then click any option above..."
+                  }
+                  className="flex-1 rounded-xl border border-slate-700 bg-slate-950/80 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                />
+              </div>
+            </div>
+          )}
+
           {/* Live SSE Execution Banner */}
           {isStreaming && (
             <div className="rounded-2xl border border-cyan-500/35 bg-cyan-950/30 p-4 backdrop-blur-md">
@@ -950,19 +1081,37 @@ export default function App() {
                         </h3>
                         <p className="text-xs text-slate-300">{t(lang, "snapshotCtaDesc")}</p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => void runLiveAiAnalysis(activeReport.ticker)}
-                        disabled={isStreaming}
-                        className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 shadow-[0_0_20px_rgba(6,182,212,0.35)] transition hover:brightness-110 disabled:opacity-50"
-                      >
-                        {isStreaming ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Sparkles className="h-3.5 w-3.5" />
-                        )}
-                        {t(lang, "runAiBtn")}
-                      </button>
+                      <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        <label
+                          className="inline-flex cursor-pointer select-none items-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-900/80 px-2.5 py-2 text-[11px] font-medium text-slate-300 hover:border-amber-500/50"
+                          title={
+                            lang === "zh"
+                              ? "开启后，初筛完行情与新闻会先暂停，由你拍板重点后再从检查点续跑（LangGraph HITL）"
+                              : "Pause after initial quant/news scan so you can pick the focus before resuming from checkpoint"
+                          }
+                        >
+                          <input
+                            type="checkbox"
+                            checked={interactiveMode}
+                            onChange={(e) => setInteractiveMode(e.target.checked)}
+                            className="h-3.5 w-3.5 accent-amber-400"
+                          />
+                          <span>{lang === "zh" ? "老板确认 (HITL)" : "HITL Review"}</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => void runLiveAiAnalysis(activeReport.ticker)}
+                          disabled={isStreaming}
+                          className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 shadow-[0_0_20px_rgba(6,182,212,0.35)] transition hover:brightness-110 disabled:opacity-50"
+                        >
+                          {isStreaming ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Sparkles className="h-3.5 w-3.5" />
+                          )}
+                          {t(lang, "runAiBtn")}
+                        </button>
+                      </div>
                     </div>
                   </section>
 

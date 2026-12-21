@@ -24,6 +24,8 @@ class AgentState(TypedDict, total=False):
     ticker: str
     language: Literal["en", "zh"]
     strategy: StrategyPlaybook
+    interactive_mode: bool
+    human_focus: str
 
     # Planner outputs
     profile: AssetProfile

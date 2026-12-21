@@ -14,7 +14,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Respon
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.agents.graph import run_analysis
+from app.agents.graph import resume_analysis_session, run_analysis, start_analysis_session
 from app.agents.nodes import GraphNodes, get_strategy_by_id, load_strategy_presets
 from app.auth import (
     SESSION_COOKIE_NAME,
@@ -35,6 +35,7 @@ from app.db.database import (
     set_cached_payload,
 )
 from app.llm.router import get_llm_router
+from app.monitor import scan_portfolio_tickers, send_alert_notification
 from app.rag import (
     delete_research_document,
     format_rag_context,
@@ -74,7 +75,14 @@ class AnalyzeStreamRequest(BaseModel):
     strategy_id: str = "steady_compounder"
     custom_focus: str = ""
     language: Literal["en", "zh"] = "en"
+    interactive_mode: bool = False
     bypass_passcode: str | None = None
+
+
+class AnalyzeResumeRequest(BaseModel):
+    thread_id: str = Field(..., min_length=1, max_length=128)
+    focus_key: str = ""
+    custom_note: str = ""
 
 
 def _extract_client_ip(request: Request) -> str:
@@ -343,19 +351,45 @@ async def analyze_stream(payload: AnalyzeStreamRequest, request: Request) -> Str
     async def _run_pipeline() -> None:
         try:
             nodes = _build_cached_nodes()
-            report = await run_analysis(
-                payload.ticker.strip(),
-                language=payload.language,
-                strategy=strategy,
-                nodes=nodes,
-                event_callback=on_event,
-            )
+            if payload.interactive_mode:
+                outcome = await start_analysis_session(
+                    payload.ticker.strip(),
+                    language=payload.language,
+                    strategy=strategy,
+                    interactive_mode=True,
+                    nodes=nodes,
+                    event_callback=on_event,
+                )
+                if outcome["status"] == "interrupted":
+                    await queue.put(
+                        (
+                            "hitl_interrupt",
+                            {
+                                "thread_id": outcome["thread_id"],
+                                "review": outcome["interrupt_payload"],
+                            },
+                        )
+                    )
+                    return
+                report = outcome["report"]
+                thread_id = outcome["thread_id"]
+            else:
+                report = await run_analysis(
+                    payload.ticker.strip(),
+                    language=payload.language,
+                    strategy=strategy,
+                    nodes=nodes,
+                    event_callback=on_event,
+                )
+                thread_id = None
+
             saved = await save_report(report, is_preset=False)
             await queue.put(
                 (
                     "report_ready",
                     {
                         "report_id": saved.report_id,
+                        "thread_id": thread_id,
                         "remaining_runs_today": remaining,
                         "report": saved.model_dump(mode="json"),
                     },
@@ -377,6 +411,75 @@ async def analyze_stream(payload: AnalyzeStreamRequest, request: Request) -> Str
 
     async def _event_generator() -> AsyncIterator[str]:
         task = asyncio.create_task(_run_pipeline())
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                event_name, data = item
+                yield _format_sse(event_name, data)
+        finally:
+            if not task.done():
+                task.cancel()
+
+    return StreamingResponse(
+        _event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/analyze/resume")
+async def analyze_resume(payload: AnalyzeResumeRequest) -> StreamingResponse:
+    """Resume a paused LangGraph HITL thread from its saved checkpoint without re-running quant/news."""
+    queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+
+    async def on_event(event_name: str, data: dict[str, Any]) -> None:
+        await queue.put((event_name, data))
+
+    async def _resume_pipeline() -> None:
+        try:
+            nodes = _build_cached_nodes()
+            report = await resume_analysis_session(
+                payload.thread_id.strip(),
+                {
+                    "focus_key": payload.focus_key.strip(),
+                    "custom_note": payload.custom_note.strip(),
+                },
+                nodes=nodes,
+                event_callback=on_event,
+            )
+            saved = await save_report(report, is_preset=False)
+            await queue.put(
+                (
+                    "report_ready",
+                    {
+                        "report_id": saved.report_id,
+                        "thread_id": payload.thread_id.strip(),
+                        "report": saved.model_dump(mode="json"),
+                    },
+                )
+            )
+        except Exception as exc:
+            logger.exception("HITL resume failed for thread %s", payload.thread_id)
+            await queue.put(
+                (
+                    "error",
+                    {
+                        "code": "RESUME_FAILED",
+                        "message": str(exc),
+                    },
+                )
+            )
+        finally:
+            await queue.put(None)
+
+    async def _event_generator() -> AsyncIterator[str]:
+        task = asyncio.create_task(_resume_pipeline())
         try:
             while True:
                 item = await queue.get()
@@ -1268,3 +1371,32 @@ async def search_rag_documents(payload: RagSearchRequest) -> dict[str, Any]:
         "ticker": payload.ticker.strip().upper() if payload.ticker else None,
         "hits": [h.to_dict() for h in hits],
     }
+
+
+# ==============================================================================
+# Zero-Token Portfolio Alert Monitor (On-Demand Scan & Notification Push)
+# ==============================================================================
+
+
+class AlertScanRequest(BaseModel):
+    tickers: list[str] = Field(default_factory=list, max_length=20)
+    notify: bool = False
+
+
+@router.post("/alerts/scan")
+async def run_portfolio_alert_scan(payload: AlertScanRequest) -> dict[str, Any]:
+    """Run deterministic zero-token anomaly & valuation scan across given or private portfolio tickers."""
+    tickers = [t.strip().upper() for t in payload.tickers if t.strip()]
+    if not tickers and PRIVATE_PORTFOLIO_PATH.is_file():
+        try:
+            raw = json.loads(PRIVATE_PORTFOLIO_PATH.read_text(encoding="utf-8"))
+            pos = [str(p.get("ticker", "")) for p in raw.get("positions", []) if isinstance(p, dict)]
+            wl = [str(w.get("ticker", "")) for w in raw.get("watchlist", []) if isinstance(w, dict)]
+            tickers = list(dict.fromkeys(t.strip().upper() for t in (*pos, *wl) if t.strip()))
+        except Exception:
+            tickers = []
+
+    result = await scan_portfolio_tickers(tickers)
+    if payload.notify and result["alert_count"] > 0:
+        result["notification"] = await send_alert_notification(result["digest"])
+    return result

@@ -2,20 +2,21 @@ param(
     [Parameter(Mandatory=$true)][string]$VpsHost,
     [string]$VpsUser = "ubuntu",
     [int]$Port = 8080,
-    [string]$RemoteDir = "/opt/investgenius"
+    [string]$RemoteDir = "/opt/investgenius",
+    [switch]$SkipFrontendBuild
 )
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
-if (-not (Test-Path "frontend\dist\index.html")) {
+if (-not $SkipFrontendBuild -or -not (Test-Path "frontend\dist\index.html")) {
     Write-Host "[1/4] Building frontend/dist locally..." -ForegroundColor Cyan
     Push-Location frontend
     npm run build
     Pop-Location
 } else {
-    Write-Host "[1/4] Using existing frontend/dist build." -ForegroundColor Cyan
+    Write-Host "[1/4] Using existing frontend/dist build (-SkipFrontendBuild)." -ForegroundColor Cyan
 }
 
 if (-not (Test-Path ".env.vps")) {
@@ -68,6 +69,7 @@ if [ ! -x .venv/bin/python ]; then
 fi
 .venv/bin/pip install --upgrade pip -q
 .venv/bin/pip install -r backend/requirements.txt -q
+PYTHONPATH=${RemoteDir}:${RemoteDir}/backend .venv/bin/alembic -c backend/alembic.ini upgrade head
 
 sudo tee /etc/systemd/system/investgenius.service >/dev/null <<EOF
 [Unit]

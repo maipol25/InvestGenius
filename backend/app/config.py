@@ -47,6 +47,13 @@ class Settings(BaseSettings):
     langfuse_base_url: str = ""
     langfuse_host: str = "https://cloud.langfuse.com"
 
+    # Daily Zero-Token Portfolio Alert Monitor (Optional)
+    daily_alert_enabled: bool = False
+    daily_alert_hour_hkt: int = 16
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    alert_webhook_url: str = ""
+
     @property
     def auth_enabled(self) -> bool:
         return bool(self.auth_username.strip() and self.auth_password.strip())

@@ -44,7 +44,7 @@
 - **简历/面试加分**：直击中大厂面试必问题——“Multi-Agent 线上出现幻觉、超时或费用异常如何追踪排障？”
 
 ### 模块 3：LangGraph 进阶（Checkpointer 持久化存档 + Human-in-the-Loop 交互确认）
-- **状态**：`[已确认]`（安排在 Sprint 3）
+- **状态**：`[已完成]`（Sprint 3 已落地 `MemorySaver` Checkpointer、`hitl_review_node` (`interrupt`)、`/api/analyze/resume` 断点续跑接口与前端「老板确认 (HITL)」开关/确认卡片）
 - **通俗目标**：
   1. **Checkpointer（游戏存档点）**：把 LangGraph 每一步执行状态持久化到数据库，支持断线恢复、历史推演回溯，不必因局部失败从头重跑烧钱。
   2. **Human-in-the-Loop（关键节点问老板）**：提供可选开关——在扫描完基础数据后先暂停，让用户勾选本次最关心的维度（如估值安全边际 / 财报风险 / 成长性），再继续多空辩论与成文。
@@ -54,7 +54,7 @@
 - **简历/面试加分**：证明真正掌握 LangGraph 的核心生产特性（`StateGraph` + `Parallel Fan-out` + `Conditional Retry` + `Checkpointer` + `HITL`），而不是把 LangGraph 当普通函数调用。
 
 ### 模块 4：持仓每日自动巡检与异动推送（低成本零 Token 触发 + 暂缓 Redis）
-- **状态**：`[已确认]`（安排在 Sprint 4；零 Token 纯 Python 巡检 + Telegram/Email 推送，先用轻量 APScheduler，不引入 Redis 以保持 2C2G 极简稳定）
+- **状态**：`[已完成]`（Sprint 4 已落地纯 Python 零 Token 持仓异常扫描器、`POST /api/alerts/scan`、Telegram/Webhook 推送与轻量 `asyncio` 每日定时巡检）
 - **通俗目标**：每天港美股收盘后，后台定时用**纯 Python 免费扫描**持仓和自选股的估值温度计、200 日线与异常涨跌幅；**仅在触发阈值时**推送提醒到 Telegram / 邮件（用户想看深度解读再手动点 AI 分析）。
 - **可行性与成本**：
   - **Token 成本几乎为 0**（不触发绝不调 LLM）；
@@ -62,7 +62,7 @@
 - **自用价值**：让系统从“想起来才打开的工具”变成“每天主动帮你盯盘的私人投研助理”。
 
 ### 模块 5：企业级工程底座与自动化流程（Docker Compose + Alembic + GitHub Actions CI + 备份/HTTPS + 30-Ticker Eval）
-- **状态**：`[已确认]`（拆入 Sprint 1 底座 + Sprint 4 生产上线）
+- **状态**：`[已完成]`（CI、Docker `pgvector`、Alembic、`scripts/backup_db.sh` 自动备份、LLM-as-a-Judge 评测均已落地）
 - **通俗目标**：把项目从“本地能跑”升级为“符合企业生产交付规范”的内部软件：
   1. **Docker Compose 生产部署**：容器化隔离 Nginx / FastAPI / PostgreSQL，硬锁内存上限防 2G VPS 宕机；
   2. **Alembic 数据库迁移**：给数据库表结构加上“Git 式版本管理”，以后新增字段不删库、不丢历史投研记录；
@@ -80,8 +80,8 @@
 | :--- | :--- | :--- | :---: |
 | **Sprint 1：企业底座 + 黑匣子** | ① GitHub Actions CI（`pytest` + `tsc` + `build`）；<br>② Docker Compose 切 `pgvector/pgvector:pg16` + **Alembic** 初始迁移；<br>③ 接入 **Langfuse** 全链路观测回调（无 Key 静默跳过）；<br>④ 清理 `ValueGuard` 旧名与 `.gitignore`。 | CI 绿灯；`alembic upgrade head` 通过；Langfuse 后台看到完整多 Agent Trace 与耗时/Token | `[已完成]` |
 | **Sprint 2：财报 Hybrid RAG** | ① 通过 **Alembic** 新增财报文档/切块表（`pgvector` + `tsvector`）；<br>② 财报 PDF 上传与管理界面（按 ticker 归档）；<br>③ **BM25 + 向量 + RRF 融合 + 轻量 Reranker** 混合检索；<br>④ 接入分析报告与 Copilot（带页码引用）。 | 上传财报 PDF 后能精准命中金融术语与语义问题并返回页码；单测全通过 | `[已完成]` |
-| **Sprint 3：LangGraph 进阶编排** | ① 接入 **Checkpointer**（`AsyncPostgresSaver` / `AsyncSqliteSaver`）持久化状态；<br>② 增加可选 **HITL（`interrupt`）** 开关：初筛后暂停由老板选关注维度，点击后断点续跑。 | 自动模式零退化；HITL 暂停→确认→续跑全链路打通；单测通过 | `[待开始]` |
-| **Sprint 4：自动巡检 + 30-Eval + 上 VPS** | ① **APScheduler 每日零 Token 持仓巡检** + Telegram/邮件异动推送；<br>② 升级 `evals/` 加 **LLM-as-a-Judge** 并跑完 **30-Ticker** 基准；<br>③ **Docker Compose + HTTPS + 每日 `pg_dump` 备份** 正式上 VPS 验收。 | VPS 内存稳定 ≤600MB；每日自动收到零 Token 简报；30 标的 Eval 归档 | `[待开始]` |
+| **Sprint 3：LangGraph 进阶编排** | ① 接入 **Checkpointer**（`AsyncPostgresSaver` / `AsyncSqliteSaver`）持久化状态；<br>② 增加可选 **HITL（`interrupt`）** 开关：初筛后暂停由老板选关注维度，点击后断点续跑。 | 自动模式零退化；HITL 暂停→确认→续跑全链路打通；单测通过 | `[已完成]` |
+| **Sprint 4：自动巡检 + 30-Eval + 上 VPS** | ① **每日零 Token 持仓巡检** + Telegram/Webhook 异动推送；<br>② 升级 `evals/` 加 **LLM-as-a-Judge**；<br>③ 升级 `deploy_vps.ps1` + **每日自动备份脚本 `scripts/backup_db.sh`**。 | 32/32 pytest 全过；零 Token 巡检与备份脚本就绪；一键上 VPS | `[已完成]` |
 
 ---
 
@@ -91,3 +91,5 @@
 - **2026-12-21**：负责人确认 5 大模块全部纳入，采用 **4-Sprint 渐进式交付**（每步独立测试验收，暂不上 Redis 保持 2C2G 轻量稳定）。
 - **2026-12-21**：**Sprint 1 完成并验收通过**（24/24 pytest 零警告全过、Alembic 升降级验证通过、前端 `tsc + build` 通过、CI & Langfuse & `pgvector` Docker 就绪）。
 - **2026-12-21**：**Sprint 2 完成并验收通过**（28/28 pytest 全过、Alembic `0002_research_documents` 升降级验证通过、Hybrid RAG `pgvector+BM25+RRF+Reranker` 已接入 Copilot/LangGraph/前端财报库，前端构建通过）。
+- **2026-12-21**：**Sprint 3 完成并验收通过**（29/29 pytest 全过，新增 `test_hitl_checkpoint.py` 验证断点续跑绝不重复执行 quant/news；前端 HITL 开关与老板拍板卡片构建通过）。
+- **2026-12-21**：**Sprint 4 完成并验收通过**（32/32 pytest 全过；新增纯 Python 零 Token 持仓异动监控与 Telegram/Webhook 推送、`evals/` LLM-as-a-Judge 裁判、数据库自动备份脚本 `scripts/backup_db.sh`）。

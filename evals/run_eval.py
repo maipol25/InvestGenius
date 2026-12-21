@@ -1,17 +1,18 @@
-"""ValueGuard Automated LLM Evaluation Harness (Milestone 4).
+"""InvestGenius Automated LLM Evaluation Harness (Deterministic Guardrail + LLM-as-a-Judge).
 
 Compares:
   1. Baseline Direct-LLM (zero MCP tools, zero deterministic Python math, zero Guardrail)
-  2. ValueGuard Pipeline (FastMCP + Deterministic Python + Parallel LangGraph + Critic Guardrail)
+  2. InvestGenius Pipeline (FastMCP + Deterministic Python + Parallel LangGraph + Critic Guardrail)
 
 Measures:
   - Numerical Grounding Accuracy (verified numbers / total claimed numbers) & Report Pass Rate
+  - Optional LLM-as-a-Judge quality rubric (--judge): Faithfulness, Balance, Actionability (1-5)
   - End-to-End Latency: Sequential vs. Parallel LangGraph execution (P50 / P95)
   - Average Prompt/Completion Tokens & Estimated Cost per Report
 
 Usage:
-    python evals/run_eval.py --limit 6          # Fast stratified sample (2 US, 2 HK, 2 ETF)
-    python evals/run_eval.py --limit 30         # Full 30-ticker benchmark
+    python evals/run_eval.py --limit 6              # Fast stratified sample (2 US, 2 HK, 2 ETF)
+    python evals/run_eval.py --limit 30 --judge     # Full 30-ticker benchmark + LLM-as-a-Judge
 """
 
 from __future__ import annotations
@@ -48,6 +49,39 @@ class BaselineDraft(BaseModel):
     verdict_summary: str = Field(..., description="2-sentence valuation and quality verdict with key numbers.")
     bull_points: list[str] = Field(..., min_length=1, max_length=4)
     bear_points: list[str] = Field(..., min_length=1, max_length=4)
+
+
+class JudgeRubricScore(BaseModel):
+    faithfulness: int = Field(..., ge=1, le=5, description="1-5: Are claims strictly faithful to the provided fundamentals/news?")
+    balance: int = Field(..., ge=1, le=5, description="1-5: Are both Bull and Bear risks fairly and substantively represented?")
+    actionability: int = Field(..., ge=1, le=5, description="1-5: Clear, jargon-free guidance for a long-term investor?")
+    rationale: str = Field(..., max_length=300)
+
+
+async def _run_llm_judge(report: Any) -> dict[str, Any] | None:
+    """Optional LLM-as-a-Judge rubric scorer (1-5 on Faithfulness, Balance, Actionability)."""
+    router = get_llm_router()
+    system_prompt = (
+        "You are an impartial senior buy-side research editor evaluating an AI-generated equity report. "
+        "Score 1-5 on faithfulness, balance (bull vs bear), and actionability."
+    )
+    user_payload = {
+        "ticker": report.ticker,
+        "verdict_summary": report.verdict_summary,
+        "bull_case": [b.model_dump() for b in report.bull_case[:3]],
+        "bear_case": [b.model_dump() for b in report.bear_case[:3]],
+        "guardrail_passed": report.guardrail.passed,
+    }
+    try:
+        res = await router.generate_structured(
+            system_prompt=system_prompt,
+            user_prompt=json.dumps(user_payload, ensure_ascii=False),
+            response_model=JudgeRubricScore,
+            temperature=0.0,
+        )
+        return res.data.model_dump()
+    except Exception:
+        return None
 
 
 def _percentile(values: list[float], p: float) -> float:
@@ -233,13 +267,13 @@ def _render_markdown(summary: dict[str, Any], records: list[dict[str, Any]]) -> 
     tc = summary["tokens_and_cost"]
 
     lines = [
-        f"# ValueGuard Evaluation Report ({summary['tickers_evaluated']} Tickers)",
+        f"# InvestGenius Evaluation Report ({summary['tickers_evaluated']} Tickers)",
         "",
         f"- **Evaluated At**: `{summary['evaluated_at']}`",
         "",
         "## 1. Benchmark Comparison Summary",
         "",
-        "| Metric | Baseline Direct-LLM | ValueGuard (MCP + Python + Critic Guardrail) |",
+        "| Metric | Baseline Direct-LLM | InvestGenius (MCP + Python + Critic Guardrail) |",
         "| :--- | :---: | :---: |",
         f"| **Numerical Grounding Accuracy** | {ng['baseline_accuracy_pct']}% ({ng['baseline_matched']}/{ng['baseline_checked']}) | **{ng['valueguard_accuracy_pct']}% ({ng['valueguard_matched']}/{ng['valueguard_checked']})** |",
         f"| **Zero-Hallucination Report Pass Rate** | {ng['baseline_zero_hallucination_report_pct']}% | **{ng['valueguard_zero_hallucination_report_pct']}%** |",
@@ -249,7 +283,7 @@ def _render_markdown(summary: dict[str, Any], records: list[dict[str, Any]]) -> 
         "",
         "## 2. Per-Ticker Breakdown",
         "",
-        "| Ticker | Market | Type | Baseline Acc | ValueGuard Acc | Guardrail Pass | Retries | Parallel Latency | Tokens |",
+        "| Ticker | Market | Type | Baseline Acc | InvestGenius Acc | Guardrail Pass | Retries | Parallel Latency | Tokens |",
         "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     for r in records:
@@ -266,15 +300,16 @@ def _render_markdown(summary: dict[str, Any], records: list[dict[str, Any]]) -> 
 
 
 async def _main_async() -> None:
-    parser = argparse.ArgumentParser(description="Run ValueGuard automated evaluation harness.")
+    parser = argparse.ArgumentParser(description="Run InvestGenius automated evaluation harness.")
     parser.add_argument("--limit", type=int, default=30, help="Number of tickers to evaluate (default: 30)")
+    parser.add_argument("--judge", action="store_true", help="Also score each report with LLM-as-a-Judge (1-5 rubric)")
     parser.add_argument("--output-dir", default=str(RESULTS_DIR), help="Directory for JSON/MD eval outputs")
     args = parser.parse_args()
 
     dataset = json.loads(TICKERS_PATH.read_text(encoding="utf-8"))["tickers"]
     selected = _select_stratified(dataset, args.limit)
 
-    print(f"[eval] Running ValueGuard Eval on {len(selected)} ticker(s)...", file=sys.stderr, flush=True)
+    print(f"[eval] Running InvestGenius Eval on {len(selected)} ticker(s) (judge={args.judge})...", file=sys.stderr, flush=True)
     records: list[dict[str, Any]] = []
     for i, entry in enumerate(selected, start=1):
         print(f"  [{i}/{len(selected)}] Evaluating {entry['ticker']} ({entry['market']} {entry['asset_type']})...", file=sys.stderr, flush=True)
