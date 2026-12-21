@@ -941,8 +941,8 @@ export default function App() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs font-bold text-amber-300">
                   {lang === "zh"
-                    ? `⏸️ 投研初筛完成 · ${hitlPending.review.ticker} (${hitlPending.review.current_price} ${hitlPending.review.currency} · 综合分 ${hitlPending.review.composite_score}) — 请老板拍板深度研判重点`
-                    : `⏸️ Initial Scan Complete · ${hitlPending.review.ticker} (${hitlPending.review.current_price} ${hitlPending.review.currency} · Score ${hitlPending.review.composite_score}) — Choose Debate Focus`}
+                    ? `⏸️ 初筛完成 · ${hitlPending.review.ticker} (${hitlPending.review.current_price} ${hitlPending.review.currency} · 综合分 ${hitlPending.review.composite_score}) — 请选择本次深度分析重点`
+                    : `⏸️ Initial Scan Complete · ${hitlPending.review.ticker} (${hitlPending.review.current_price} ${hitlPending.review.currency} · Score ${hitlPending.review.composite_score}) — Choose Analysis Focus`}
                 </div>
                 <button
                   type="button"
@@ -1050,6 +1050,8 @@ export default function App() {
                       })
                 }
                 onRunAiAnalysis={() => void runLiveAiAnalysis(activeReport.ticker)}
+                interactiveMode={interactiveMode}
+                onToggleInteractiveMode={setInteractiveMode}
                 hasAiReport={!isSnapshotMode}
                 isFreshAiReport={freshAiTicker === activeReport.ticker}
                 onOpenAiReport={() => {
@@ -1086,8 +1088,8 @@ export default function App() {
                           className="inline-flex cursor-pointer select-none items-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-900/80 px-2.5 py-2 text-[11px] font-medium text-slate-300 hover:border-amber-500/50"
                           title={
                             lang === "zh"
-                              ? "开启后，初筛完行情与新闻会先暂停，由你拍板重点后再从检查点续跑（LangGraph HITL）"
-                              : "Pause after initial quant/news scan so you can pick the focus before resuming from checkpoint"
+                              ? "开启后，初筛完行情与新闻会先暂停，由你指定本次分析重点后再接着生成报告"
+                              : "Pause after initial scan so you can pick the analytical focus before generating the report"
                           }
                         >
                           <input
@@ -1096,7 +1098,7 @@ export default function App() {
                             onChange={(e) => setInteractiveMode(e.target.checked)}
                             className="h-3.5 w-3.5 accent-amber-400"
                           />
-                          <span>{lang === "zh" ? "老板确认 (HITL)" : "HITL Review"}</span>
+                          <span>{lang === "zh" ? "指定分析重点" : "Custom Focus"}</span>
                         </label>
                         <button
                           type="button"

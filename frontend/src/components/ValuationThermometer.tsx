@@ -12,6 +12,8 @@ interface Props {
   isWatchlisted: boolean;
   onToggleWatchlist: () => void;
   onRunAiAnalysis: () => void;
+  interactiveMode?: boolean;
+  onToggleInteractiveMode?: (enabled: boolean) => void;
   hasAiReport?: boolean;
   isFreshAiReport?: boolean;
   onOpenAiReport?: () => void;
@@ -27,6 +29,8 @@ export const ValuationThermometer: React.FC<Props> = ({
   isWatchlisted,
   onToggleWatchlist,
   onRunAiAnalysis,
+  interactiveMode = false,
+  onToggleInteractiveMode,
   hasAiReport = false,
   isFreshAiReport = false,
   onOpenAiReport,
@@ -233,6 +237,29 @@ export const ValuationThermometer: React.FC<Props> = ({
               />
               {isWatchlisted ? t(lang, "inWatchlist") : t(lang, "addToWatchlist")}
             </button>
+
+            {onToggleInteractiveMode && (
+              <label
+                className={`inline-flex cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                  interactiveMode
+                    ? "border-amber-500/60 bg-amber-500/15 text-amber-500"
+                    : "border-slate-700/80 bg-slate-800/70 text-slate-300 hover:border-amber-500/50"
+                }`}
+                title={
+                  lang === "zh"
+                    ? "开启后，初筛完行情与新闻会先暂停，由你指定本次分析重点后再接着生成报告"
+                    : "Pause after initial scan so you can pick the analytical focus before generating the report"
+                }
+              >
+                <input
+                  type="checkbox"
+                  checked={interactiveMode}
+                  onChange={(e) => onToggleInteractiveMode(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-amber-500"
+                />
+                <span>{lang === "zh" ? "指定分析重点" : "Custom Focus"}</span>
+              </label>
+            )}
 
             <button
               type="button"
