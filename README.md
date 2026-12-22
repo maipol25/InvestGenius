@@ -1,8 +1,10 @@
-# InvestGenius (投资天才) — AI Long-Term Value & Anti-FOMO Equity Research Terminal
+# InvestGenius (投资天才) — AI Multi-Agent Equity Research & Hybrid RAG Terminal
+
+**English** | [简体中文](README.zh-CN.md)
 
 > **Disclaimer**: *For informational and research purposes only. Not financial advice.*
 
-**InvestGenius** is a production-ready, bilingual (**EN / 中文**) multi-agent equity and ETF research console designed for long-term retail investors. It separates **deterministic Python financial math** from **LLM narrative synthesis**, enforcing an automated **Critic Guardrail** that audits every number and news citation before any report reaches the user.
+**InvestGenius** is a production-ready, bilingual (**EN / 中文**) multi-agent equity and ETF research console designed for long-term investors. It separates **deterministic Python financial math** from **LLM narrative synthesis**, combines a **PostgreSQL `pgvector` + BM25 Hybrid RAG** filings knowledge base with an automated **Critic Guardrail** that audits every number and news citation before any report reaches the user.
 
 ---
 
@@ -51,38 +53,45 @@ The launcher automatically creates `.venv`, installs backend dependencies on fir
 
 ```mermaid
 flowchart TD
-    UI["Vite + React + Tailwind + Recharts (EN/ZH)\nServed by FastAPI (local) or nginx:alpine (VPS)"]
-    API["FastAPI REST & SSE Stream\nOptional Auth Gate + Rate Limiter + Cache"]
-    DB[("SQLite (local default) or PostgreSQL 16 (VPS)\nreports | market_cache | rate_limits")]
+    UI["Vite + React + TypeScript + Tailwind (EN/ZH)\nServed by FastAPI in Multi-Stage Docker Image"]
+    API["FastAPI REST & SSE Stream\nAuth Gate + Rate Limiter + Hybrid RAG + Alerts"]
+    DB[("SQLite (local) or PostgreSQL 16 + pgvector (VPS)\nreports | market_cache | research_documents | research_chunks")]
+    OBS["Langfuse (OpenTelemetry)\nTraces · Latency · Tokens · Guardrail Scores"]
 
-    UI <-->|"REST + SSE (proxy_buffering off)"| API
+    UI <-->|"REST + SSE Streaming"| API
     API <--> DB
+    API -.->|"Async Telemetry"| OBS
 
-    subgraph LG["LangGraph Multi-Agent State Machine"]
+    subgraph LG["LangGraph Multi-Agent State Machine (Checkpointer + HITL)"]
         P["1. planner_node\nTicker validation & 3 risk queries"]
-        Q["2a. quant_agent_node\nDeterministic math & 3Y history"]
-        N["2b. news_agent_node\n90-day catalysts & red flags"]
-        S["3. strategy_and_debate_node\nPython Traffic Lights + LLM Bull/Bear"]
-        G{"4. critic_guardrail_node\nPure Python number & URL audit"}
-        C["5. composer_node\nFinal AnalysisReport"]
+        Q["2a. quant_agent_node\nDeterministic math & FX normalization"]
+        N["2b. news_agent_node\n90-day catalysts & SEC EDGAR"]
+        H{"3. hitl_review_node\nOptional Custom Focus pause/resume"}
+        S["4. strategy_and_debate_node\nPython Traffic Lights + Hybrid RAG + LLM Debate"]
+        G{"5. critic_guardrail_node\nPure Python number & URL audit"}
+        C["6. composer_node\nFinal AnalysisReport"]
 
         P --> Q
         P --> N
-        Q --> S
-        N --> S
+        Q --> H
+        N --> H
+        H --> S
         S --> G
         G -->|"FAIL & retry < 2\n(Self-Correction)"| S
         G -->|"PASS (or retry >= 2)"| C
     end
 
-    MCP1["FastMCP: market-data-mcp\nyfinance + fx_normalizer + calculators"]
+    MCP1["FastMCP: market-data-mcp\nyfinance + Tencent 429 fallback + FX normalizer"]
     MCP2["FastMCP: news-intel-mcp\nyfinance news + DuckDuckGo + SEC EDGAR"]
+    RAG["Hybrid RAG Engine\npgvector HNSW + BM25 tsvector + RRF + Reranker"]
     LLM["Resilient OpenRouter Router\nSemaphore + Backoff + Fallback + JSON Repair"]
 
     API --> P
     P -.-> MCP1
     Q -.-> MCP1
     N -.-> MCP2
+    S -.-> RAG
+    RAG <--> DB
     P -.-> LLM
     S -.-> LLM
     C --> API
@@ -102,10 +111,10 @@ Evaluated across a stratified live sample from `evals/tickers_30.json` (US Equit
 | **Avg Tokens per Report** | — | ~10,850 tokens (8,541 in + 2,309 out) |
 | **Avg Cost per Report** | — | **$0.00** (`:free` tier) / **~$0.0026** (Flash-tier equiv) |
 
-Run the full 30-ticker benchmark yourself:
+Run the full 30-ticker benchmark (with optional `--judge` LLM-as-a-Judge 1–5 rubric scoring):
 
 ```bash
-python evals/run_eval.py --limit 30
+python evals/run_eval.py --limit 30 --judge
 ```
 
 Full JSON & Markdown reports are written to `evals/results/`.
@@ -115,8 +124,11 @@ Full JSON & Markdown reports are written to `evals/results/`.
 ## Testing & CLI Runner
 
 ```bash
-# Run all automated tests (MCP tools, FX normalizer, Guardrail, API, Auth Gate)
+# Run all 32 automated tests (MCP tools, FX normalizer, Guardrail, Hybrid RAG, HITL, Alerts, Alembic, Langfuse)
 pytest backend/tests/
+
+# Verify Alembic database migrations
+alembic -c backend/alembic.ini upgrade head
 
 # Run the CLI end-to-end on any ticker
 python backend/app/agents/cli_run.py NVDA
@@ -147,25 +159,33 @@ To keep your personal holdings strictly on your local machine and private VPS (n
 
 ```text
 InvestGenius/
-├── run.py                       # Zero-Docker cross-platform launcher (SQLite)
+├── Dockerfile                   # Multi-stage production build (Node 20 SPA -> Python 3.12 runtime)
+├── docker-compose.prod.yml      # Verified 277 MiB 2-container stack (GHCR app + pgvector/postgres16)
+├── .github/workflows/ci.yml     # CI/CD: 32 pytest + Alembic check + tsc build + GHCR image push
+├── run.py                       # Zero-Docker cross-platform local launcher (SQLite)
 ├── start.bat / start.sh         # One-click local startup scripts
-├── docker-compose.yml           # Optional low-memory VPS stack (<= 540MB total)
-├── nginx/default.conf           # Static SPA + SSE reverse proxy (proxy_buffering off)
+├── scripts/
+│   ├── backup_db.sh             # Automated daily SQLite / PostgreSQL pg_dump backup (14-day retention)
+│   └── deploy_vps.ps1           # Optional bare-metal systemd VPS deploy script
 ├── mcp_servers/
-│   ├── market_data_mcp/         # FastMCP: EQUITY/ETF routing, FX normalizer, Thermometer math
+│   ├── market_data_mcp/         # FastMCP: EQUITY/ETF routing, FX normalizer, 4-quadrant scoring
 │   └── news_intel_mcp/          # FastMCP: 90-day yfinance + DuckDuckGo + SEC EDGAR
 ├── backend/
+│   ├── alembic/                 # Async Alembic migrations (0001 base + 0002 pgvector/tsvector RAG)
 │   ├── app/
-│   │   ├── main.py              # FastAPI entrypoint, auth middleware & static SPA serving
+│   │   ├── main.py              # FastAPI entrypoint, auth middleware, scheduler & SPA serving
 │   │   ├── auth.py              # Stateless HMAC-SHA256 super-account cookie auth
+│   │   ├── observability.py     # Langfuse (OpenTelemetry) tracing with pytest isolation
 │   │   ├── llm/router.py        # Resilient OpenRouter Router (Semaphore + Backoff + Fallback)
-│   │   ├── agents/              # LangGraph StateGraph, nodes, deterministic guardrail, CLI runner
+│   │   ├── agents/              # LangGraph StateGraph, Checkpointer, HITL node & Critic Guardrail
+│   │   ├── rag/                 # Hybrid RAG (pgvector HNSW + BM25 tsvector + RRF + Reranker)
+│   │   ├── monitor/alerts.py    # Zero-token daily portfolio anomaly monitor (Telegram/Webhook)
 │   │   ├── db/                  # Async SQLAlchemy (SQLite / PostgreSQL), cache, rate limiter
 │   │   ├── strategies/          # 3 editable Strategy Playbooks (EN/ZH)
-│   │   └── api/routes.py        # REST + SSE Streaming + Auth + Private Portfolio endpoints
-│   └── tests/                   # Automated pytest suite
+│   │   └── api/routes.py        # REST + SSE Streaming + HITL Resume + RAG + Alerts endpoints
+│   └── tests/                   # 32 automated pytest tests
 ├── frontend/                    # Vite + React + TypeScript + Tailwind + Recharts (EN/ZH)
-└── evals/                       # 30-ticker benchmark dataset & automated eval harness
+└── evals/                       # 30-ticker benchmark dataset + Deterministic & LLM-as-a-Judge harness
 ```
 
 ---
