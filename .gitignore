@@ -6,6 +6,8 @@
 api key.txt
 backend/data/
 *.local.json
+docs/RESUME_AND_INTERVIEW_GUIDE.md
+docs/*.pdf
 
 # Python
 __pycache__/

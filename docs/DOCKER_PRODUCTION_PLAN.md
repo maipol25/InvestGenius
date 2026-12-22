@@ -10,7 +10,7 @@
 flowchart LR
     DEV["本地开发 PC\ngit push main"] -->|"触发 CI/CD"| GHA["GitHub Actions (7GB RAM 免费云端)\n1. pytest (32+) & Alembic 校验\n2. Multi-stage Docker Build\n   (Node 20 构建前端 + Python 3.12 打包后端)"]
     GHA -->|"自动推送不可变镜像\n(:latest + :git-sha)"| GHCR["GitHub Container Registry\nghcr.io/maipol25/investgenius"]
-    GHCR -->|"VPS 仅执行 pull\n(0 编译压力)"| VPS["腾讯云香港 2C2G VPS (43.135.50.30)"]
+    GHCR -->|"VPS 仅执行 pull\n(0 编译压力)"| VPS["腾讯云香港 2C2G VPS (<YOUR_VPS_IP>)"]
 
     subgraph VPS_BOX["VPS Docker Compose 生产栈 (端口 8080)"]
         APP["investgenius-app\nFastAPI + 静态 SPA + Alembic\nmem_limit: 350m"]
@@ -30,7 +30,7 @@ flowchart LR
 
 ## 二、2C2G 共享 VPS 内存账本与安全评估
 
-当前腾讯云服务器（`43.135.50.30`，2 核 2GB RAM + 2GB Swap）同时运行着 FSA（`8081`）和 Portfolio（`8082`）：
+当前腾讯云服务器（`<YOUR_VPS_IP>`，2 核 2GB RAM + 2GB Swap）同时运行着 FSA（`8081`）和 Portfolio（`8082`）：
 
 | 组件 | 内存估算 | 说明 |
 | :--- | :---: | :--- |
@@ -87,7 +87,7 @@ flowchart LR
    docker stats --no-stream
    ```
 5. **验收**：
-   - 打开 `http://43.135.50.30:8080` 登录正常、持仓完整；
+   - 打开 `http://<YOUR_VPS_IP>:8080` 登录正常、持仓完整；
    - 上传一份财报 PDF 验证 PostgreSQL 原生 `pgvector + tsvector` Hybrid Search；
    - 刷新 Langfuse 看到 `production` 环境 Trace；
    - 配置 `crontab` 每日凌晨 3:30 自动跑 `scripts/backup_db.sh` 执行 `pg_dump` 备份。

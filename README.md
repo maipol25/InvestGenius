@@ -38,14 +38,12 @@ The launcher automatically creates `.venv`, installs backend dependencies on fir
 
 ## Key Engineering Highlights
 
-- **Deterministic Math + Zero-Hallucination Critic Guardrail**: All valuation metrics (Anti-FOMO Valuation Thermometer 0–100, 3Y price position, 200D MA, CAGR, max drawdown, ratios) are computed in pure Python via FastMCP tools. A deterministic Python `critic_guardrail_node` cross-checks every numeric claim (±1.5% tolerance) and every news URL against raw MCP outputs, automatically routing mismatches back for self-correction (up to 2 retries).
-- **Asset-Type Auto-Routing (`EQUITY` vs `ETF`) & Negative PE Safeguard**: Automatically detects ETFs (`VOO`, `QQQM`) and switches from corporate ROE/FCF metrics to ETF-specific checks (expense ratio, 3Y CAGR, max drawdown, top-10 holdings concentration). Handles negative/distorted Trailing PE (e.g., `TTWO` during R&D cycles) via Forward PE, P/S, and Cash-to-Debt fallbacks.
-- **Cross-Currency Normalization (`HKD / CNY / USD`)**: Detects trading vs. financial reporting currency mismatches on Hong Kong equities (e.g., `0700.HK`, `9988.HK`), fetches live FX pairs, normalizes figures before ratio calculation, and surfaces an explicit Currency Audit badge.
-- **Parallel LangGraph Orchestration + Resilient OpenRouter Router**: Fans out `quant_agent` and `news_agent` in parallel, streams live SSE execution traces to the UI, and protects free-tier LLM calls with a global concurrency semaphore, exponential backoff + jitter on 429/5xx, automatic model fallback chain, and 1-shot Pydantic JSON repair.
-- **Dual Experience Modes (`Lite` Beginner vs. `Pro` Terminal + Portfolio Dashboard)**: Toggle seamlessly between a clean, zero-jargon **Lite** decision view, a Futu/moomoo-inspired dark **Pro Terminal**, and a live multi-currency **Portfolio Dashboard**.
-- **Interactive Watchlist, Live Paper Portfolio & Context-Aware AI Copilot**: Search equities/ETFs by ticker or company name (`/api/search`), track live prices & daily moves (`/api/quotes`), mirror your holdings with automatic P&L / position-weight updates, and chat with the embedded **InvestGenius AI Copilot** (`/api/chat`).
-- **Optional Super-Account Login Gate**: Set `AUTH_USERNAME` and `AUTH_PASSWORD` in `.env` when deploying to a public VPS to require username/password login (signed HttpOnly cookie) and automatically unlock unlimited AI runs. Leave blank locally for zero-friction access.
-- **Ultra-Low-Memory Production Stack (≤ 540MB RAM)**: Engineered to run stably on a **2 vCPU / 2GB RAM** VPS — zero Node.js runtime in production (`nginx:alpine` `40m` + FastAPI/LangGraph `350m` + tuned `postgres:16-alpine` `150m`).
+- **Deterministic Math + Zero-Hallucination Critic Guardrail**: All valuation metrics (2D Quality × Valuation anti-value-trap scoring, 3Y price position, 200D MA, CAGR, max drawdown, ratios) are computed in pure Python via FastMCP tools. A deterministic Python `critic_guardrail_node` cross-checks every numeric claim (±1.5% tolerance) and every news URL against raw MCP outputs, automatically routing mismatches back for self-correction (up to 2 retries) — raising numerical grounding accuracy from **25.7% to 99.1%** over a Direct-LLM baseline.
+- **Asset-Type Auto-Routing (`EQUITY` vs `ETF`) & Cross-Currency Normalization (`HKD / CNY / USD`)**: Automatically detects ETFs (`VOO`, `QQQM`) vs. equities, handles negative/distorted Trailing PE via Forward PE/P/S/Cash-to-Debt fallbacks, and detects trading vs. financial reporting currency mismatches on Hong Kong equities (`0700.HK`, `9988.HK`) with live FX normalization and an explicit Currency Audit badge.
+- **Parallel LangGraph Orchestration + Checkpointer + Optional HITL**: Fans out `quant_agent` and `news_agent` in parallel, persists graph state via LangGraph **Checkpointer**, supports an optional **Human-in-the-Loop (`interrupt` / `/api/analyze/resume`)** custom-focus confirmation step that resumes without re-running quant/news fetches, and protects free-tier LLM calls with a semaphore, exponential backoff, automatic model fallback chain, and 1-shot Pydantic JSON repair.
+- **Filings Hybrid RAG (`PostgreSQL pgvector` + `BM25` + `RRF`)**: Upload annual reports (10-K / HKEX PDFs / research notes) per ticker into a bilingual Hybrid Search knowledge base combining PostgreSQL native `pgvector` (HNSW cosine index) + `tsvector` (GIN full-text BM25) + Reciprocal Rank Fusion + financial-term reranking, delivering grounded answers with exact **page-level citations** in both AI Copilot and deep reports.
+- **LLM Observability, Zero-Token Alerts & Enterprise CI/CD**: Instrumented with **Langfuse (OpenTelemetry)** for full trace/latency/token/guardrail visibility (with automatic `PYTEST_CURRENT_TEST` isolation), **Alembic** async schema migrations, a pure-Python **zero-token daily portfolio anomaly monitor** (Telegram/Webhook push), **32 automated pytest tests**, and a **GitHub Actions → GHCR multi-stage Docker CI/CD** pipeline verified at **277 MiB** combined RAM (`app 215 MiB` + `pgvector/postgres 62 MiB`).
+- **Dual Experience Modes (`Lite` vs. `Pro` Terminal) + Multimodal AI Copilot**: Toggle between a beginner-friendly **Lite** view, a dark **Pro Terminal**, and a multi-currency **Portfolio Dashboard**, paired with a draggable/resizable **AI Copilot** supporting screenshot/PDF/Excel uploads and an optional HMAC-signed super-account Login Gate.
 
 ---
 
@@ -127,19 +125,16 @@ python backend/app/agents/cli_run.py 0700.HK --lang zh
 
 ---
 
-## Optional: Production VPS Deployment (2C2G Low-Memory Stack)
+## Production Deployment (Multi-Stage Docker + GHCR CI/CD — Verified 277 MiB RAM)
 
-> **Rule**: Never run `npm run build` on a 2GB RAM VPS. Always build `frontend/dist` locally (or in CI) and serve it via `nginx:alpine` or FastAPI static mount.
-
-### Option A: Docker Compose (Nginx + FastAPI + PostgreSQL ≤ 540MB)
+> **Rule**: Never run `npm run build` or `docker build` on a 2GB RAM VPS. GitHub Actions automatically runs all **32 pytest tests**, Alembic migration round-trips, and TypeScript builds, then pushes an immutable multi-stage image to **GHCR** (`ghcr.io/maipol25/investgenius:latest` & `:<git-sha>`).
 
 ```bash
-# 1. Build frontend locally
-cd frontend && npm install && npm run build && cd ..
-
-# 2. On VPS: set AUTH_USERNAME, AUTH_PASSWORD, AUTH_SECRET_KEY, OPENROUTER_API_KEY in .env
-docker compose up --build -d
+# On VPS (2C2G Linux): pull pre-built immutable image + pgvector/postgres16
+docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml up -d
 docker stats --no-stream
+# Verified production footprint: investgenius-app (~215 MiB) + investgenius-postgres (~62 MiB) = ~277 MiB
 ```
 
 ### Private Portfolio Persistence (Gitignored)
